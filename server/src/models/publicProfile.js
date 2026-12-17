@@ -1,0 +1,4 @@
+import mongoose from 'mongoose';
+import crypto from 'node:crypto';
+const schema=new mongoose.Schema({user:{type:mongoose.Schema.Types.ObjectId,ref:'User',required:true,unique:true},publicId:{type:String,unique:true,immutable:true,default:()=>crypto.randomBytes(16).toString('hex')},visibility:{type:String,enum:['private','public'],default:'private'},allowReviews:{type:Boolean,default:true},showEducation:{type:Boolean,default:true},showSkills:{type:Boolean,default:true},showExperience:{type:Boolean,default:true},showPortfolio:{type:Boolean,default:true},showProjects:{type:Boolean,default:true},showReviews:{type:Boolean,default:true},showVoiceIntro:{type:Boolean,default:true},profilePhoto:String,headline:{type:String,maxlength:160},summary:{type:String,maxlength:1000},cardEnabled:{type:Boolean,default:true},cardTheme:{type:String,enum:['classic','modern','minimal'],default:'modern'}},{timestamps:true});
+export default mongoose.model('PublicProfile',schema);

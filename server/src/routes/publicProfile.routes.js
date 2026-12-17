@@ -1,0 +1,11 @@
+import express from 'express';
+import {createPublicProfile,getMyProfile,updateMyProfile,updateProfilePrivacy,getPublicProfile} from '../middleware/publicProfileController.js';
+import {protect} from '../middleware/auth.js';
+const router=express.Router();
+router.get('/public/:publicId',getPublicProfile);
+router.post('/profile/create',protect,createPublicProfile);
+router.get('/profile/me',protect,getMyProfile);
+router.put('/profile/me',protect,updateMyProfile);
+router.patch('/profile/me',protect,updateMyProfile);
+router.put('/profile/privacy',protect,updateProfilePrivacy);
+export default router;
