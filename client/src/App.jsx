@@ -234,6 +234,10 @@ function Login() {
 function Register() {
   const nav = useNavigate();
 
+  // ========================================
+  // FORM DATA
+  // ========================================
+
   const [form, setForm] = React.useState({
     name: '',
     email: '',
@@ -246,96 +250,1706 @@ function Register() {
     applicationNote: ''
   });
 
-  const [error, setError] = React.useState('');
+  // ========================================
+  // STATES
+  // ========================================
 
-  const change = e => {
-    setForm({
-      ...form,
-      [e.target.name]: e.target.value
-    });
+  const [lightMode, setLightMode] = React.useState(
+    () => localStorage.getItem('registration-theme') === 'light'
+  );
+
+  const [step, setStep] = React.useState('register');
+
+  const [otp, setOtp] = React.useState([
+    '', '', '', '', '', ''
+  ]);
+
+  const [error, setError] = React.useState('');
+  const [success, setSuccess] = React.useState('');
+  const [loading, setLoading] = React.useState('');
+  const [timer, setTimer] = React.useState(0);
+
+  const otpRefs = React.useRef([]);
+  const requestLock = React.useRef(false);
+
+  // ========================================
+  // THEME SWITCH
+  // ========================================
+
+  const toggleTheme = () => {
+    const newTheme = !lightMode;
+
+    setLightMode(newTheme);
+
+    localStorage.setItem(
+      'registration-theme',
+      newTheme ? 'light' : 'dark'
+    );
   };
 
+  // ========================================
+  // OTP COUNTDOWN TIMER
+  // ========================================
+
+  React.useEffect(() => {
+    if (timer <= 0) return;
+
+    const timeout = setTimeout(() => {
+      setTimer(previous => Math.max(0, previous - 1));
+    }, 1000);
+
+    return () => clearTimeout(timeout);
+  }, [timer]);
+
+  // ========================================
+  // FOCUS FIRST OTP BOX
+  // ========================================
+
+  React.useEffect(() => {
+    if (step === 'otp') {
+      otpRefs.current[0]?.focus();
+    }
+  }, [step]);
+
+  // ========================================
+  // HANDLE INPUT CHANGES
+  // ========================================
+
+  const change = e => {
+    const { name, value } = e.target;
+
+    setForm(previous => ({
+      ...previous,
+      [name]: value
+    }));
+
+    setError('');
+    setSuccess('');
+
+    if (name === 'email') {
+      setTimer(0);
+    }
+  };
+
+  // ========================================
+  // SUBMIT APPLICATION AND SEND OTP
+  // ========================================
+
+  const submitApplication = async e => {
+    e.preventDefault();
+
+    if (requestLock.current) return;
+
+    if (
+      Object.values(form).some(value => !value.trim())
+    ) {
+      setError('Please complete all the required fields.');
+      return;
+    }
+
+    if (form.password.length < 8) {
+      setError('Password must contain at least 8 characters.');
+      return;
+    }
+
+    // Return to the existing OTP screen if a
+    // code was already sent recently.
+
+    if (timer > 0) {
+      setError('');
+      setSuccess('');
+      setOtp(['', '', '', '', '', '']);
+      setStep('otp');
+      return;
+    }
+
+    requestLock.current = true;
+
+    try {
+      setLoading('send');
+      setError('');
+      setSuccess('');
+
+      await api.post('/auth/send-otp', {
+        email: form.email.trim()
+      });
+
+      setOtp(['', '', '', '', '', '']);
+      setTimer(60);
+      setStep('otp');
+
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+        'Unable to send OTP. Please try again.'
+      );
+
+    } finally {
+      setLoading('');
+      requestLock.current = false;
+    }
+  };
+
+  // ========================================
+  // VERIFY OTP AND REGISTER USER
+  // ========================================
+
+  const verifyAndRegister = async code => {
+    if (requestLock.current) return;
+
+    if (!/^\d{6}$/.test(code)) {
+      setError('Please enter all six digits.');
+      return;
+    }
+
+    requestLock.current = true;
+
+    let verificationCompleted = false;
+
+    try {
+      setLoading('verify');
+      setError('');
+      setSuccess('');
+
+      // Verify email OTP
+
+      const response = await api.post(
+        '/auth/verify-otp',
+        {
+          email: form.email.trim(),
+          code
+        }
+      );
+
+      const emailProof = response.data?.emailProof;
+
+      if (!emailProof) {
+        setError('Wrong OTP. Please enter again.');
+        setOtp(['', '', '', '', '', '']);
+
+        requestAnimationFrame(() => {
+          otpRefs.current[0]?.focus();
+        });
+
+        return;
+      }
+
+      verificationCompleted = true;
+
+      setLoading('register');
+      setSuccess('Email verified! Submitting your application...');
+
+      // Register the user after successful verification
+
+      await api.post('/auth/register', {
+        ...form,
+        email: form.email.trim(),
+        emailProof
+      });
+
+      // Redirect to login page
+
+      nav('/login', { replace: true });
+
+    } catch (err) {
+      const data = err.response?.data;
+
+      setSuccess('');
+      setOtp(['', '', '', '', '', '']);
+
+      if (verificationCompleted) {
+        setStep('register');
+
+        setTimer(0);
+
+        setError(
+          data?.message ||
+          'Registration failed. Please try again.'
+        );
+
+      } else if (data?.code === 'NEW_OTP') {
+
+        setError(
+          data.message ||
+          'OTP expired. Please request a new OTP.'
+        );
+
+      } else if (err.response?.status === 400) {
+
+        setError('Wrong OTP. Please enter again.');
+
+      } else {
+
+        setError(
+          data?.message ||
+          'Unable to verify OTP. Please try again.'
+        );
+      }
+
+      requestAnimationFrame(() => {
+        otpRefs.current[0]?.focus();
+      });
+
+    } finally {
+      setLoading('');
+      requestLock.current = false;
+    }
+  };
+
+  // ========================================
+  // HANDLE OTP INPUT
+  // ========================================
+
+  const handleOtpChange = (index, value) => {
+    if (requestLock.current) return;
+
+    const numbers = value.replace(/\D/g, '');
+
+    const updatedOtp = [...otp];
+
+    setError('');
+    setSuccess('');
+
+    if (!numbers) {
+      updatedOtp[index] = '';
+
+      setOtp(updatedOtp);
+      return;
+    }
+
+    // Support browser OTP autofill
+
+    if (numbers.length > 1) {
+      const digits = numbers.slice(0, 6).split('');
+
+      digits.forEach((digit, position) => {
+        if (position < 6) {
+          updatedOtp[position] = digit;
+        }
+      });
+
+      setOtp(updatedOtp);
+
+      otpRefs.current[
+        Math.min(digits.length, 5)
+      ]?.focus();
+
+    } else {
+      updatedOtp[index] = numbers;
+
+      setOtp(updatedOtp);
+
+      if (index < 5) {
+        otpRefs.current[index + 1]?.focus();
+      }
+    }
+
+    // Automatically verify when all boxes are filled
+
+    if (updatedOtp.every(digit => digit !== '')) {
+      verifyAndRegister(updatedOtp.join(''));
+    }
+  };
+
+  // ========================================
+  // HANDLE OTP BACKSPACE AND ARROW KEYS
+  // ========================================
+
+  const handleOtpKeyDown = (index, e) => {
+    if (requestLock.current) return;
+
+    if (
+      e.key === 'Backspace' &&
+      !otp[index] &&
+      index > 0
+    ) {
+      e.preventDefault();
+
+      const updatedOtp = [...otp];
+
+      updatedOtp[index - 1] = '';
+
+      setOtp(updatedOtp);
+
+      otpRefs.current[index - 1]?.focus();
+    }
+
+    if (e.key === 'ArrowLeft' && index > 0) {
+      e.preventDefault();
+      otpRefs.current[index - 1]?.focus();
+    }
+
+    if (e.key === 'ArrowRight' && index < 5) {
+      e.preventDefault();
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  // ========================================
+  // PASTE COMPLETE OTP
+  // ========================================
+
+  const handleOtpPaste = e => {
+    e.preventDefault();
+
+    if (requestLock.current) return;
+
+    const pastedCode = e.clipboardData
+      .getData('text')
+      .replace(/\D/g, '')
+      .slice(0, 6);
+
+    if (!pastedCode) return;
+
+    const updatedOtp = ['', '', '', '', '', ''];
+
+    pastedCode.split('').forEach((digit, index) => {
+      updatedOtp[index] = digit;
+    });
+
+    setOtp(updatedOtp);
+    setError('');
+
+    otpRefs.current[
+      Math.min(pastedCode.length, 5)
+    ]?.focus();
+
+    if (pastedCode.length === 6) {
+      verifyAndRegister(pastedCode);
+    }
+  };
+
+  // ========================================
+  // RESEND OTP
+  // ========================================
+
+  const resendOtp = async () => {
+    if (requestLock.current || timer > 0) {
+      return;
+    }
+
+    requestLock.current = true;
+
+    try {
+      setLoading('resend');
+      setError('');
+      setSuccess('');
+
+      await api.post('/auth/send-otp', {
+        email: form.email.trim()
+      });
+
+      setOtp(['', '', '', '', '', '']);
+      setTimer(60);
+
+      setSuccess('A new OTP has been sent to your email.');
+
+      requestAnimationFrame(() => {
+        otpRefs.current[0]?.focus();
+      });
+
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+        'Unable to resend OTP. Please try again.'
+      );
+
+    } finally {
+      setLoading('');
+      requestLock.current = false;
+    }
+  };
+
+  // ========================================
+  // BACK TO APPLICATION
+  // ========================================
+
+  const editApplication = () => {
+    if (requestLock.current) return;
+
+    setStep('register');
+    setError('');
+    setSuccess('');
+    setOtp(['', '', '', '', '', '']);
+  };
+
+  // ========================================
+  // REGISTRATION FORM FIELDS
+  // ========================================
+
+  const fields = [
+    ['name', 'Full name', 'text', 'name'],
+    ['email', 'Email address', 'email', 'email'],
+    ['password', 'Password', 'password', 'new-password'],
+    ['phone', 'Phone', 'tel', 'tel'],
+    ['college', 'College / University', 'text', 'organization'],
+    ['department', 'Branch', 'text'],
+    ['course', 'Degree/Program', 'text'],
+    ['industry', 'Industry of Interest', 'text']
+  ];
+
+  // ========================================
+  // THEME BUTTON
+  // ========================================
+
+  const themeButton = (
+
+    <button
+      type="button"
+      className="reg-theme-button"
+      onClick={toggleTheme}
+      title={
+        lightMode
+          ? 'Switch to dark mode'
+          : 'Switch to light mode'
+      }
+      aria-label={
+        lightMode
+          ? 'Switch to dark mode'
+          : 'Switch to light mode'
+      }
+    >
+
+      <svg
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+
+        {lightMode ? (
+
+          <path
+            d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"
+          />
+
+        ) : (
+
+          <>
+            <circle cx="12" cy="12" r="4" />
+
+            <path
+              d="
+                M12 2v2
+                m0 16v2
+                M2 12h2
+                m16 0h2
+                M5 5l1.5 1.5
+                m11 11L19 19
+                M5 19l1.5-1.5
+                m11-11L19 5
+              "
+            />
+          </>
+
+        )}
+
+      </svg>
+
+    </button>
+  );
+
   return (
-    <div className="auth-page">
-      <div className="auth-card wide-auth">
 
-        <Link to="/login" className="back-link">
-          ← Back to sign in
-        </Link>
+    <div
+      className="reg-wrapper"
+      data-light={lightMode}
+    >
 
-        <div className="brand">
-          <BrandLogo />
+      <style>{`
+
+        /* ========================================
+           REGISTRATION THEME
+        ======================================== */
+
+        .reg-wrapper {
+          --reg-bg: #090e20;
+          --reg-text: #f3f6ff;
+          --reg-muted: #a9b9d5;
+          --reg-input: #111c32;
+          --reg-border: #314261;
+          --reg-accent: #a8baff;
+          --reg-success: #50dfb0;
+          --reg-error: #ff929c;
+          --reg-card: #10182c;
+
+          min-height: 100vh;
+          min-height: 100dvh;
+
+          background: var(--reg-bg);
+          color: var(--reg-text);
+
+          font-family: Inter, system-ui, sans-serif;
+
+          color-scheme: dark;
+
+          transition:
+            background 0.35s ease,
+            color 0.35s ease;
+        }
+
+        .reg-wrapper,
+        .reg-wrapper * {
+          box-sizing: border-box;
+        }
+
+        /* LIGHT THEME */
+
+        .reg-wrapper[data-light="true"] {
+          --reg-bg: #f6f8ff;
+          --reg-text: #14213d;
+          --reg-muted: #50617f;
+          --reg-input: #ffffff;
+          --reg-border: #c6d1e5;
+          --reg-accent: #5145cd;
+          --reg-success: #07805b;
+          --reg-error: #c62843;
+          --reg-card: #ffffff;
+
+          color-scheme: light;
+        }
+
+        /* ========================================
+           MAIN REGISTRATION LAYOUT
+        ======================================== */
+
+        .reg-wrapper .reg-layout {
+          background: var(--reg-bg);
+          color: var(--reg-text);
+
+          min-height: 100vh;
+          min-height: 100dvh;
+        }
+
+        .reg-left {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+
+          padding: 15px 7%;
+          min-width: 0;
+        }
+
+        .reg-content {
+          width: 100%;
+          max-width: 590px;
+
+          display: grid;
+          gap: clamp(12px, 2vh, 24px);
+        }
+
+        /* ========================================
+           HEADER
+        ======================================== */
+
+        .reg-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+        }
+
+        .reg-logo {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+
+          max-width: 45%;
+          min-height: 45px;
+
+          background: #090e20;
+
+          border-radius: 10px;
+          padding: 4px 10px;
+        }
+
+        .reg-logo img,
+        .reg-logo svg {
+          max-width: 100%;
+          max-height: 42px;
+          object-fit: contain;
+        }
+
+        .reg-header-actions {
+          display: flex;
+          align-items: center;
+          gap: 14px;
+        }
+
+        .reg-back {
+          text-decoration: none;
+          color: var(--reg-accent);
+          font-size: 12px;
+          font-weight: 500;
+          white-space: nowrap;
+        }
+
+        .reg-back:hover {
+          text-decoration: underline;
+        }
+
+        /* ========================================
+           DARK / LIGHT THEME BUTTON
+        ======================================== */
+
+        .reg-wrapper .reg-theme-button {
+          width: 38px;
+          height: 38px;
+
+          display: grid;
+          place-items: center;
+
+          padding: 0;
+          flex-shrink: 0;
+
+          border-radius: 50%;
+          border: 1px solid var(--reg-border);
+
+          background: var(--reg-input);
+          color: var(--reg-accent);
+
+          cursor: pointer;
+          transition: 0.3s ease;
+        }
+
+        .reg-theme-button:hover {
+          transform: rotate(20deg);
+
+          box-shadow:
+            0 0 16px rgba(128, 115, 255, 0.25);
+        }
+
+        /* ========================================
+           REGISTRATION HEADING
+        ======================================== */
+
+        .reg-eyebrow {
+          color: var(--reg-accent);
+
+          font-size: 10px;
+          font-weight: 700;
+
+          letter-spacing: 1.8px;
+          text-transform: uppercase;
+        }
+
+        .reg-title {
+          color: var(--reg-text);
+
+          font-family: var(--font-display, system-ui);
+          font-size: clamp(28px, 4.6vh, 38px);
+          font-weight: 800;
+
+          line-height: 1.12;
+          letter-spacing: -1.3px;
+
+          margin: 6px 0;
+        }
+
+        .reg-description {
+          color: var(--reg-muted);
+
+          font-size: 12px;
+          line-height: 1.5;
+
+          margin: 0;
+        }
+
+        /* ========================================
+           REGISTRATION FORM GRID
+        ======================================== */
+
+        .reg-form {
+          display: grid;
+
+          grid-template-columns:
+            repeat(2, minmax(0, 1fr));
+
+          gap: clamp(10px, 1.8vh, 18px) 16px;
+        }
+
+        .reg-field {
+          min-width: 0;
+        }
+
+        .reg-full {
+          grid-column: 1 / -1;
+        }
+
+        .reg-field label {
+          display: block;
+
+          color: var(--reg-text);
+
+          font-size: 12px;
+          font-weight: 600;
+
+          margin: 0 0 5px;
+        }
+
+        .reg-required {
+          color: var(--reg-accent);
+        }
+
+        /* ========================================
+           INPUT BOXES
+        ======================================== */
+
+        .reg-field input,
+        .reg-field textarea {
+          display: block;
+
+          width: 100%;
+          min-width: 0;
+
+          height: clamp(36px, 5.4vh, 44px);
+
+          padding: 0 12px;
+
+          background: var(--reg-input);
+          color: var(--reg-text);
+
+          border: 1px solid var(--reg-border);
+          border-radius: 9px;
+
+          font-family: inherit;
+          font-size: 13px;
+
+          outline: none;
+
+          transition:
+            border-color 0.25s ease,
+            box-shadow 0.25s ease,
+            background 0.25s ease;
+        }
+
+        .reg-field input:focus,
+        .reg-field textarea:focus {
+          border-color: #8177ff;
+
+          box-shadow:
+            0 0 0 3px rgba(129,119,255,0.14);
+        }
+
+        .reg-field input::placeholder,
+        .reg-field textarea::placeholder {
+          color: var(--reg-muted);
+          opacity: 0.75;
+        }
+
+        .reg-field textarea {
+          height: clamp(60px, 9vh, 90px);
+
+          padding: 10px 12px;
+
+          resize: none;
+          line-height: 1.5;
+        }
+
+        /* ========================================
+           SUBMIT APPLICATION BUTTON
+        ======================================== */
+
+        .reg-wrapper .reg-submit {
+          width: 100%;
+
+          min-height: 43px;
+
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 10px;
+
+          padding: 12px 16px;
+
+          background: linear-gradient(
+            105deg,
+            #8172f9,
+            #5795f5
+          );
+
+          border: none;
+          border-radius: 10px;
+
+          color: #ffffff;
+
+          font-family: inherit;
+          font-size: 14px;
+          font-weight: 700;
+
+          cursor: pointer;
+
+          transition:
+            transform 0.25s ease,
+            box-shadow 0.25s ease,
+            opacity 0.25s ease;
+        }
+
+        .reg-wrapper .reg-submit:hover:enabled {
+          transform: translateY(-2px);
+
+          box-shadow:
+            0 8px 25px rgba(104,76,223,0.32);
+        }
+
+        .reg-wrapper button:disabled {
+          opacity: 0.65;
+          cursor: not-allowed;
+        }
+
+        .reg-error {
+          color: var(--reg-error);
+          font-size: 13px;
+          font-weight: 500;
+          margin: 0;
+        }
+
+        .reg-success {
+          color: var(--reg-success);
+          font-size: 13px;
+          font-weight: 600;
+          margin: 0;
+        }
+
+        /* ========================================
+           OTP VERIFICATION PAGE
+        ======================================== */
+
+        .reg-otp-page {
+          min-height: 100vh;
+          min-height: 100dvh;
+
+          display: flex;
+          align-items: center;
+          justify-content: center;
+
+          padding: 30px 20px;
+
+          background:
+            radial-gradient(
+              circle at 50% 30%,
+              rgba(115,100,255,0.15),
+              transparent 48%
+            ),
+            var(--reg-bg);
+        }
+
+        .reg-otp-card {
+          position: relative;
+
+          width: 100%;
+          max-width: 490px;
+
+          padding: 44px 38px;
+
+          border-radius: 24px;
+          border: 1px solid var(--reg-border);
+
+          background: var(--reg-card);
+
+          text-align: center;
+
+          box-shadow:
+            0 20px 70px rgba(0,0,0,0.15);
+
+          animation: regFadeIn 0.4s ease;
+        }
+
+        .reg-otp-theme {
+          position: absolute;
+
+          top: 18px;
+          right: 18px;
+        }
+
+        .reg-otp-logo {
+          width: fit-content;
+
+          display: flex;
+          align-items: center;
+          justify-content: center;
+
+          margin: 0 auto 24px;
+
+          background: #090e20;
+
+          border-radius: 10px;
+          padding: 5px 12px;
+        }
+
+        .reg-otp-logo img,
+        .reg-otp-logo svg {
+          max-width: 160px;
+          max-height: 44px;
+          object-fit: contain;
+        }
+
+        /* EMAIL ICON */
+
+        .reg-mail-icon {
+          width: 78px;
+          height: 78px;
+
+          display: grid;
+          place-items: center;
+
+          margin: 0 auto 22px;
+
+          border-radius: 50%;
+
+          background: rgba(129,119,255,0.13);
+
+          color: var(--reg-accent);
+
+          border: 1px solid rgba(129,119,255,0.24);
+        }
+
+        .reg-otp-title {
+          color: var(--reg-text);
+
+          font-family: var(--font-display, system-ui);
+          font-size: 30px;
+          font-weight: 800;
+          letter-spacing: -1px;
+
+          margin: 0 0 12px;
+        }
+
+        .reg-otp-description {
+          color: var(--reg-muted);
+
+          font-size: 14px;
+          line-height: 1.6;
+
+          margin: 0;
+
+          text-align: center;
+        }
+
+        .reg-otp-email {
+          display: block;
+
+          color: var(--reg-text);
+
+          margin-top: 5px;
+
+          font-size: 14px;
+          font-weight: 700;
+
+          overflow-wrap: anywhere;
+        }
+
+        /* ========================================
+           SIX OTP INPUT BOXES
+        ======================================== */
+
+        .reg-otp-boxes {
+          width: 100%;
+
+          display: grid;
+
+          grid-template-columns:
+            repeat(6, minmax(0, 1fr));
+
+          gap: 10px;
+
+          margin: 28px auto 18px;
+        }
+
+        .reg-otp-boxes input {
+          width: 100%;
+          min-width: 0;
+
+          height: 60px;
+
+          padding: 0;
+
+          border: 1.5px solid var(--reg-border);
+          border-radius: 12px;
+
+          background: var(--reg-input);
+          color: var(--reg-text);
+
+          font-family: inherit;
+          font-size: 25px;
+          font-weight: 700;
+
+          text-align: center;
+
+          outline: none;
+
+          caret-color: #8177ff;
+
+          transition: 0.25s ease;
+        }
+
+        .reg-otp-boxes input:focus {
+          border-color: #8177ff;
+
+          box-shadow:
+            0 0 0 4px rgba(129,119,255,0.15);
+
+          transform: translateY(-3px);
+        }
+
+        .reg-otp-boxes input.reg-filled {
+          border-color: #8177ff;
+          background: rgba(129,119,255,0.1);
+        }
+
+        .reg-otp-boxes input.reg-invalid {
+          border-color: var(--reg-error);
+        }
+
+        .reg-otp-message {
+          min-height: 42px;
+
+          display: flex;
+          align-items: center;
+          justify-content: center;
+
+          text-align: center;
+
+          margin-bottom: 10px;
+        }
+
+        .reg-otp-expiry {
+          font-size: 12px;
+          color: var(--reg-muted);
+          margin: 0;
+        }
+
+        /* ========================================
+           RESEND OTP
+        ======================================== */
+
+        .reg-resend {
+          margin-top: 22px;
+
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-wrap: wrap;
+
+          gap: 7px;
+
+          color: var(--reg-muted);
+
+          font-size: 13px;
+          text-align: center;
+        }
+
+        .reg-wrapper .reg-text-button {
+          background: transparent;
+          border: none;
+
+          padding: 0;
+
+          color: var(--reg-accent);
+
+          font-family: inherit;
+          font-size: 13px;
+          font-weight: 650;
+
+          cursor: pointer;
+        }
+
+        .reg-text-button:hover:enabled {
+          text-decoration: underline;
+        }
+
+        .reg-edit {
+          margin-top: 22px;
+          text-align: center;
+        }
+
+        .reg-wrapper button:focus-visible,
+        .reg-wrapper a:focus-visible {
+          outline: 2px solid var(--reg-accent);
+          outline-offset: 4px;
+        }
+
+        /* ========================================
+           PAGE ANIMATION
+        ======================================== */
+
+        @keyframes regFadeIn {
+          from {
+            opacity: 0;
+            transform: translateY(15px);
+          }
+
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+
+        /* ========================================
+           LAPTOP RESPONSIVE DESIGN
+        ======================================== */
+
+        @media (max-height: 700px) {
+          .reg-content {
+            gap: 10px;
+          }
+
+          .reg-form {
+            row-gap: 9px;
+          }
+
+          .reg-title {
+            margin: 4px 0;
+          }
+
+          .reg-left {
+            padding-top: 12px;
+            padding-bottom: 12px;
+          }
+
+          .reg-otp-card {
+            padding-top: 30px;
+            padding-bottom: 30px;
+          }
+
+          .reg-otp-logo {
+            margin-bottom: 16px;
+          }
+
+          .reg-mail-icon {
+            width: 64px;
+            height: 64px;
+            margin-bottom: 16px;
+          }
+        }
+
+        /* ========================================
+           TABLET RESPONSIVE DESIGN
+        ======================================== */
+
+        @media (max-width: 960px) {
+          .reg-wrapper .reg-layout {
+            display: block;
+          }
+
+          .reg-wrapper .reg-layout .auth-art {
+            display: none;
+          }
+
+          .reg-left {
+            min-height: 100vh;
+            min-height: 100dvh;
+            padding: 24px;
+          }
+        }
+
+        /* ========================================
+           MOBILE RESPONSIVE DESIGN
+        ======================================== */
+
+        @media (max-width: 560px) {
+          .reg-form {
+            grid-template-columns: 1fr;
+          }
+
+          .reg-left {
+            padding: 24px 18px;
+          }
+
+          .reg-header-actions {
+            gap: 8px;
+          }
+
+          .reg-back {
+            font-size: 11px;
+          }
+
+          .reg-logo {
+            max-width: 42%;
+          }
+
+          .reg-field input,
+          .reg-field textarea {
+            font-size: 16px;
+          }
+
+          .reg-otp-card {
+            padding: 40px 18px 28px;
+            border-radius: 18px;
+          }
+
+          .reg-otp-boxes {
+            gap: 6px;
+          }
+
+          .reg-otp-boxes input {
+            height: 50px;
+            font-size: 21px;
+            border-radius: 9px;
+          }
+
+          .reg-otp-title {
+            font-size: 26px;
+          }
+
+          .reg-otp-logo {
+            margin-top: 16px;
+          }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .reg-otp-card {
+            animation: none;
+          }
+        }
+
+      `}</style>
+
+      {/* ========================================
+          PAGE 1 — REGISTRATION FORM
+      ======================================== */}
+
+      {step === 'register' ? (
+
+        <div className="auth-page reg-layout">
+
+          {/* LEFT SIDE */}
+
+          <div className="reg-left">
+
+            <div className="reg-content">
+
+              {/* HEADER */}
+
+              <div className="reg-header">
+
+                <div className="reg-logo">
+                  <BrandLogo />
+                </div>
+
+                <div className="reg-header-actions">
+
+                  <Link
+                    to="/login"
+                    className="reg-back"
+                  >
+                    ← Back to sign in
+                  </Link>
+
+                  {themeButton}
+
+                </div>
+
+              </div>
+
+              {/* HEADING */}
+
+              <div>
+
+                <div className="reg-eyebrow">
+                  INTERNSHIP APPLICATION
+                </div>
+
+                <h1 className="reg-title">
+                  Start your journey.
+                </h1>
+
+                <p className="reg-description">
+                  Complete your details. Your application
+                  will be reviewed by an administrator.
+                </p>
+
+              </div>
+
+              {/* REGISTRATION FORM */}
+
+              <form
+                className="reg-form"
+                onSubmit={submitApplication}
+              >
+
+                {fields.map(
+                  ([name, label, type, autoComplete]) => (
+
+                    <div
+                      className="reg-field"
+                      key={name}
+                    >
+
+                      <label htmlFor={'reg-' + name}>
+
+                        {label}
+
+                        <span className="reg-required">
+                          {' '}*
+                        </span>
+
+                      </label>
+
+                      <input
+                        id={'reg-' + name}
+                        name={name}
+                        type={type}
+                        autoComplete={autoComplete}
+                        value={form[name]}
+                        onChange={change}
+                        readOnly={Boolean(loading)}
+                        minLength={
+                          name === 'password'
+                            ? 8
+                            : undefined
+                        }
+                        placeholder={
+                          name === 'password'
+                            ? 'Minimum 8 characters'
+                            : ''
+                        }
+                        required
+                      />
+
+                    </div>
+
+                  )
+                )}
+
+                {/* EXPECTED OUTCOMES OF THIS INTERNSHIP */}
+
+<div className="reg-field reg-full">
+
+  <label htmlFor="reg-applicationNote">
+    Expected outcomes of this internship
+    <span className="reg-required"> *</span>
+  </label>
+
+  <textarea
+    id="reg-applicationNote"
+    name="applicationNote"
+    rows="2"
+    value={form.applicationNote}
+    onChange={change}
+    readOnly={Boolean(loading)}
+    placeholder="What do you hope to learn or achieve during this internship?"
+    required
+  />
+
+</div>
+
+                {/* ERROR MESSAGE */}
+
+                {error && (
+
+                  <p
+                    className="reg-error reg-full"
+                    role="alert"
+                  >
+                    {error}
+                  </p>
+
+                )}
+
+                {/* SUBMIT APPLICATION */}
+
+                <button
+                  type="submit"
+                  className="reg-submit reg-full"
+                  disabled={Boolean(loading)}
+                >
+
+                  {loading === 'send'
+                    ? 'Sending verification code...'
+                    : 'Submit application →'}
+
+                </button>
+
+              </form>
+
+            </div>
+
+          </div>
+
+          {/* ========================================
+              RIGHT SIDE
+              SAME ANIMATION AS LOGIN PAGE
+          ======================================== */}
+
+          <div className="auth-art">
+
+            <Scene />
+
+            <div className="art-copy">
+
+              <span>
+                GROWTH, MEASURED.
+              </span>
+
+              <h2>
+                Turn potential
+                <br />
+                into progress.
+              </h2>
+
+              <p>
+                One connected space for people,
+                performance and possibility.
+              </p>
+
+            </div>
+
+          </div>
+
         </div>
 
-        <div className="eyebrow">APPLICATION FORM</div>
+      ) : (
 
-        <h1>Start your journey.</h1>
+        /* ========================================
+           PAGE 2 — EMAIL OTP VERIFICATION
+        ======================================== */
 
-        <p className="muted">
-          Complete your details. Your application will be reviewed by an administrator.
-        </p>
+        <div className="reg-otp-page">
 
-        <form
-          className="form-grid"
-          onSubmit={async e => {
-            e.preventDefault();
+          <div className="reg-otp-card">
 
-            try {
-              await api.post('/auth/register', form);
-              nav('/login');
-            } catch (err) {
-              setError(
-                err.response?.data?.message || 'Registration failed'
-              );
-            }
-          }}
-        >
-          {[
-            ['name', 'Full name'],
-            ['email', 'Email address'],
-            ['password', 'Password'],
-            ['phone', 'Phone'],
-            ['college', 'College / University'],
-            ['department', 'Department'],
-            ['course', 'Course'],
-            ['industry', 'Preferred industry']
-          ].map(([name, label]) => (
-            <div className="field" key={name}>
-              <label>{label}</label>
+            {/* THEME SWITCH */}
 
-              <input
-                name={name}
-                type={
-                  name === 'password'
-                    ? 'password'
-                    : name === 'email'
-                      ? 'email'
-                      : 'text'
-                }
-                value={form[name]}
-                onChange={change}
-                required={['name', 'email', 'password'].includes(name)}
-              />
+            <div className="reg-otp-theme">
+              {themeButton}
             </div>
-          ))}
 
-          <div className="field full">
-            <label>Why are you interested?</label>
+            {/* COMPANY LOGO */}
 
-            <textarea
-              name="applicationNote"
-              value={form.applicationNote}
-              onChange={change}
-            />
+            <div className="reg-otp-logo">
+              <BrandLogo />
+            </div>
+
+            {/* EMAIL ICON */}
+
+            <div className="reg-mail-icon">
+
+              <svg
+                width="36"
+                height="36"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+
+                <rect
+                  x="3"
+                  y="5"
+                  width="18"
+                  height="14"
+                  rx="3"
+                />
+
+                <path d="M3 7L12 13L21 7" />
+
+              </svg>
+
+            </div>
+
+            {/* OTP HEADING */}
+
+            <h1 className="reg-otp-title">
+              Verify your email
+            </h1>
+
+            <p className="reg-otp-description">
+
+              We have sent a 6-digit verification
+              code to
+
+              <strong className="reg-otp-email">
+                {form.email.trim()}
+              </strong>
+
+            </p>
+
+            {/* OTP FORM */}
+
+            <form
+              onSubmit={e => {
+                e.preventDefault();
+                verifyAndRegister(otp.join(''));
+              }}
+            >
+
+              {/* SIX OTP BOXES */}
+
+              <div
+                className="reg-otp-boxes"
+                role="group"
+                aria-label="Six-digit verification code"
+              >
+
+                {otp.map((digit, index) => (
+
+                  <input
+                    key={index}
+
+                    ref={element => {
+                      otpRefs.current[index] = element;
+                    }}
+
+                    type="text"
+                    inputMode="numeric"
+
+                    autoComplete={
+                      index === 0
+                        ? 'one-time-code'
+                        : 'off'
+                    }
+
+                    aria-label={
+                      'OTP digit ' + (index + 1)
+                    }
+
+                    className={
+                      error
+                        ? 'reg-invalid'
+                        : digit
+                          ? 'reg-filled'
+                          : ''
+                    }
+
+                    value={digit}
+
+                    maxLength={index === 0 ? 6 : 1}
+
+                    readOnly={Boolean(loading)}
+
+                    onFocus={e => {
+                      e.target.select();
+                    }}
+
+                    onChange={e => {
+                      handleOtpChange(
+                        index,
+                        e.target.value
+                      );
+                    }}
+
+                    onKeyDown={e => {
+                      handleOtpKeyDown(index, e);
+                    }}
+
+                    onPaste={handleOtpPaste}
+
+                  />
+
+                ))}
+
+              </div>
+
+              {/* OTP STATUS MESSAGE */}
+
+              <div
+                className="reg-otp-message"
+                aria-live="polite"
+              >
+
+                {error ? (
+
+                  <p className="reg-error">
+                    {error}
+                  </p>
+
+                ) : success ? (
+
+                  <p className="reg-success">
+                    {success}
+                  </p>
+
+                ) : (
+
+                  <p className="reg-otp-expiry">
+                    Your verification code expires in 5 minutes.
+                  </p>
+
+                )}
+
+              </div>
+
+              {/* VERIFY BUTTON */}
+
+              <button
+                type="submit"
+                className="reg-submit"
+                disabled={
+                  Boolean(loading) ||
+                  otp.some(digit => !digit)
+                }
+              >
+
+                {loading === 'verify'
+                  ? 'Verifying OTP...'
+                  : loading === 'register'
+                    ? 'Submitting application...'
+                    : 'Verify & Continue →'}
+
+              </button>
+
+            </form>
+
+            {/* RESEND OTP */}
+
+            <div className="reg-resend">
+
+              <span>
+                Didn't receive the code?
+              </span>
+
+              <button
+                type="button"
+                className="reg-text-button"
+                onClick={resendOtp}
+                disabled={
+                  timer > 0 ||
+                  Boolean(loading)
+                }
+              >
+
+                {loading === 'resend'
+                  ? 'Sending...'
+                  : timer > 0
+                    ? `Resend in ${timer}s`
+                    : 'Resend OTP'}
+
+              </button>
+
+            </div>
+
+            {/* BACK TO APPLICATION */}
+
+            <div className="reg-edit">
+
+              <button
+                type="button"
+                className="reg-text-button"
+                onClick={editApplication}
+                disabled={Boolean(loading)}
+              >
+
+                ← Edit application
+
+              </button>
+
+            </div>
+
           </div>
 
-          {error && <p className="error full">{error}</p>}
+        </div>
 
-          <div className="full">
-            <Button>Submit application</Button>
-          </div>
-        </form>
-      </div>
+      )}
+
     </div>
   );
 }
