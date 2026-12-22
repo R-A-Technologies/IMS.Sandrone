@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './config/env.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -29,12 +29,30 @@ const __dirname = path.dirname(__filename);
 const app = express();
 
 app.use(helmet());
-// const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173').split(',').map(value => value.trim()).filter(Boolean);
-const allowedOrigins = 'http://localhost:5000'
+const allowedOrigins = new Set((process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean));
+
+if (process.env.NODE_ENV !== 'production') {
+  [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:5000',
+    'http://127.0.0.1:5000'
+  ].forEach((origin) => allowedOrigins.add(origin));
+}
 
 app.use(cors({
   origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    const isLocalDevelopmentOrigin =
+      process.env.NODE_ENV !== 'production' &&
+      /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin || '');
+
+    if (!origin || allowedOrigins.has(origin) || isLocalDevelopmentOrigin) {
+      return callback(null, true);
+    }
+
     const error = new Error('Origin is not allowed by CORS.');
     error.status = 403;
     return callback(error);

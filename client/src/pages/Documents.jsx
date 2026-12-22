@@ -16,7 +16,8 @@ import {
   Award,
   FolderOpen,
   FileBadge,
-  Download
+  Download,
+  Trash2
 } from 'lucide-react';
 
 const documentTypes = [
@@ -88,6 +89,7 @@ export default function Documents() {
   const [error, setError] = React.useState('');
   const [success, setSuccess] = React.useState('');
   const [loading, setLoading] = React.useState(true);
+  const [deleting, setDeleting] = React.useState('');
 
   const loadDocuments = async () => {
     try {
@@ -193,6 +195,28 @@ export default function Documents() {
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch {
       setError('Unable to open the document.');
+    }
+  };
+
+  const deleteDocument = async (doc) => {
+    if (!window.confirm(`Delete ${doc.originalName}?`)) return;
+
+    setError('');
+    setSuccess('');
+
+    try {
+      setDeleting(doc._id);
+      await api.delete(`/documents/${doc._id}`);
+      setDocuments(current =>
+        current.filter(item => item._id !== doc._id)
+      );
+      setSuccess('Document deleted successfully.');
+    } catch (err) {
+      setError(
+        err.response?.data?.message || 'Unable to delete document.'
+      );
+    } finally {
+      setDeleting('');
     }
   };
 
@@ -390,6 +414,20 @@ export default function Documents() {
                       <Download size={16} />
                       Download
                     </button>
+
+                    {doc.status !== 'approved' && (
+                      <button
+                        type="button"
+                        className="documents-action"
+                        disabled={deleting === doc._id}
+                        onClick={() => deleteDocument(doc)}
+                      >
+                        {deleting === doc._id
+                          ? <RefreshCw size={16} className="documents-spin" />
+                          : <Trash2 size={16} />}
+                        {deleting === doc._id ? 'Deleting...' : 'Delete'}
+                      </button>
+                    )}
                   </>
                 )}
 

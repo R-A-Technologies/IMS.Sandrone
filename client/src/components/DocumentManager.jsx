@@ -1,6 +1,6 @@
 
 import { useEffect, useRef, useState } from 'react';
-import axios from 'axios';
+import api from '../api';
 import {
   UploadCloud,
   FileText,
@@ -12,9 +12,6 @@ import {
   XCircle,
   RefreshCw
 } from 'lucide-react';
-
-const API_URL =
-  import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 const DOCUMENT_TYPES = [
   {
@@ -48,22 +45,6 @@ const DOCUMENT_TYPES = [
     required: false
   }
 ];
-
-const token = () => localStorage.getItem('internflow_token');
-
-const api = axios.create({
-  baseURL: API_URL
-});
-
-api.interceptors.request.use((config) => {
-  const currentToken = token();
-
-  if (currentToken) {
-    config.headers.Authorization = `Bearer ${currentToken}`;
-  }
-
-  return config;
-});
 
 function Status({ status }) {
   const config = {
@@ -151,6 +132,30 @@ export default function DocumentManager({
 
   const findDocument = (type) =>
     documents.find((doc) => doc.documentType === type);
+
+  const internGroups = isAdmin
+    ? documents.reduce((groups, doc) => {
+        const user = doc.uploadedBy || {};
+        const intern = doc.intern || {};
+        const key = intern._id || user._id || user.email || 'unknown';
+        let group = groups.find((item) => item.key === key);
+
+        if (!group) {
+          group = {
+            key,
+            name: intern.fullName || user.name || 'Unknown intern',
+            applicationCode: intern.applicationCode,
+            userId: user._id,
+            email: user.email,
+            documents: []
+          };
+          groups.push(group);
+        }
+
+        group.documents.push(doc);
+        return groups;
+      }, [])
+    : [];
 
   const handleUpload = async (event, type) => {
     const file = event.target.files?.[0];
@@ -319,10 +324,107 @@ export default function DocumentManager({
         </div>
       )}
 
-      {DOCUMENT_TYPES.map((type) => {
-        const doc = findDocument(type.value);
+      {isAdmin ? (
+        internGroups.map((intern) => (
+          <section key={intern.key} style={{ marginBottom: 28 }}>
+            <header style={{ ...cardStyle, marginBottom: 12 }}>
+              <h3 style={{ margin: '0 0 6px' }}>{intern.name}</h3>
+              <p style={{ color: '#667085', margin: 0, fontSize: 13 }}>
+                {intern.applicationCode
+                  ? `Intern ID: ${intern.applicationCode}`
+                  : `Intern account ID: ${intern.userId || 'Unavailable'}`}
+                {intern.email ? ` · ${intern.email}` : ''}
+              </p>
+            </header>
 
-        if (isAdmin && !doc) return null;
+            {intern.documents.map((doc) => {
+              const type = DOCUMENT_TYPES.find(
+                (item) => item.value === doc.documentType
+              );
+
+              return (
+                <article key={doc._id} style={cardStyle}>
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                    flexWrap: 'wrap'
+                  }}>
+                    <div>
+                      <div style={{ fontWeight: 600, marginBottom: 8 }}>
+                        {type?.label || doc.documentType}
+                      </div>
+                      <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        color: '#667085',
+                        fontSize: 13
+                      }}>
+                        <FileText size={16} />
+                        <span>{doc.originalName}</span>
+                        <span>
+                          ({(doc.size / 1024 / 1024).toFixed(2)} MB)
+                        </span>
+                      </div>
+                    </div>
+
+                    <Status status={doc.status} />
+                  </div>
+
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    marginTop: 16,
+                    flexWrap: 'wrap'
+                  }}>
+                    <button
+                      type="button"
+                      onClick={() => openFile(doc)}
+                    >
+                      <Eye size={15} /> Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openFile(doc, true)}
+                    >
+                      <Download size={15} /> Download
+                    </button>
+                    <button
+                      type="button"
+                      disabled={reviewing === doc._id}
+                      onClick={() => reviewDocument(doc, 'approved')}
+                    >
+                      <CheckCircle2 size={15} /> Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={reviewing === doc._id}
+                      onClick={() => reviewDocument(doc, 'rejected')}
+                    >
+                      <XCircle size={15} /> Reject
+                    </button>
+                  </div>
+
+                  {doc.status === 'rejected' && doc.reviewComment && (
+                    <p style={{
+                      marginTop: 14,
+                      color: '#b42318',
+                      fontSize: 13
+                    }}>
+                      Rejection reason: {doc.reviewComment}
+                    </p>
+                  )}
+                </article>
+              );
+            })}
+          </section>
+        ))
+      ) : DOCUMENT_TYPES.map((type) => {
+        const doc = findDocument(type.value);
 
         const busy = uploading === type.value;
 
@@ -369,49 +471,45 @@ export default function DocumentManager({
               }}>
                 {doc && <Status status={doc.status} />}
 
-                {!isAdmin && (
-                  <>
-                    <input
-                      ref={(el) => {
-                        inputRefs.current[type.value] = el;
-                      }}
-                      type="file"
-                      accept=".pdf,.jpg,.jpeg,.png"
-                      hidden
-                      onChange={(event) =>
-                        handleUpload(event, type.value)
-                      }
-                    />
+                <input
+                  ref={(el) => {
+                    inputRefs.current[type.value] = el;
+                  }}
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png"
+                  hidden
+                  onChange={(event) =>
+                    handleUpload(event, type.value)
+                  }
+                />
 
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        inputRefs.current[type.value]?.click()
-                      }
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        border: '1px solid #d0d5dd',
-                        background: '#fff',
-                        color: '#344054',
-                        padding: '10px 14px',
-                        borderRadius: 7,
-                        cursor: 'pointer'
-                      }}
-                    >
-                      {busy
-                        ? <RefreshCw size={16} />
-                        : <UploadCloud size={16} />}
-                      {busy
-                        ? 'Uploading...'
-                        : doc
-                          ? 'Replace file'
-                          : 'Add file'}
-                    </button>
-                  </>
-                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    inputRefs.current[type.value]?.click()
+                  }
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    border: '1px solid #d0d5dd',
+                    background: '#fff',
+                    color: '#344054',
+                    padding: '10px 14px',
+                    borderRadius: 7,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {busy
+                    ? <RefreshCw size={16} />
+                    : <UploadCloud size={16} />}
+                  {busy
+                    ? 'Uploading...'
+                    : doc
+                      ? 'Replace file'
+                      : 'Add file'}
+                </button>
               </div>
             </div>
 
@@ -437,7 +535,7 @@ export default function DocumentManager({
                   <Download size={15} /> Download
                 </button>
 
-                {!isAdmin && doc.status !== 'approved' && (
+                {doc.status !== 'approved' && (
                   <button
                     type="button"
                     onClick={() => deleteDocument(doc)}
@@ -458,30 +556,6 @@ export default function DocumentManager({
               </p>
             )}
 
-            {isAdmin && doc && (
-              <div style={{
-                display: 'flex',
-                gap: 10,
-                marginTop: 16,
-                flexWrap: 'wrap'
-              }}>
-                <button
-                  type="button"
-                  disabled={reviewing === doc._id}
-                  onClick={() => reviewDocument(doc, 'approved')}
-                >
-                  <CheckCircle2 size={15} /> Approve
-                </button>
-
-                <button
-                  type="button"
-                  disabled={reviewing === doc._id}
-                  onClick={() => reviewDocument(doc, 'rejected')}
-                >
-                  <XCircle size={15} /> Reject
-                </button>
-              </div>
-            )}
           </article>
         );
       })}
@@ -498,7 +572,7 @@ export default function DocumentManager({
       )}
 
       {isAdmin && documents.length === 0 && (
-        <p>No documents have been uploaded for this intern.</p>
+        <p>No documents have been uploaded yet.</p>
       )}
     </section>
   );

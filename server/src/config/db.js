@@ -2,8 +2,7 @@
 import dns from 'node:dns';
 import mongoose from 'mongoose';
 
-// Configure DNS before connecting to MongoDB Atlas
-dns.setServers(['8.8.8.8', '8.8.4.4']);
+dns.setServers(['1.1.1.1']);
 
 const connectDB = async () => {
   try {

@@ -113,25 +113,56 @@ router.post(
   }
 );
 
-// Get current user's documents.
-// Admins and supervisors can use ?userId=... to inspect one intern.
+// Interns see their own documents, supervisors see assigned interns, and admins see all.
+// Admins can use ?userId=... to filter the list to one intern.
 router.get('/', protect, async (req, res, next) => {
   try {
     const filter = {};
 
-    if (req.query.userId && req.user.role === 'admin') {
-      filter.uploadedBy = req.query.userId;
+    if (req.user.role === 'admin') {
+      if (req.query.userId) {
+        filter.uploadedBy = req.query.userId;
+      }
     } else if (req.user.role === 'supervisor') {
       const assigned = await Intern.find({ supervisor: req.user._id }).distinct('user');
       filter.uploadedBy = { $in: assigned };
-    } else { filter.uploadedBy = req.user._id; }
+    } else {
+      filter.uploadedBy = req.user._id;
+    }
 
     const documents = await Document.find(filter)
       .populate('uploadedBy', 'name email')
       .populate('reviewedBy', 'name email')
       .sort({ createdAt: -1 });
 
-    res.json({ documents });
+    const userIds = documents
+      .map((document) => document.uploadedBy?._id?.toString())
+      .filter(Boolean);
+    const interns = await Intern.find({ user: { $in: userIds } })
+      .select('user fullName applicationCode')
+      .lean();
+    const internsByUserId = new Map(
+      interns.map((intern) => [intern.user.toString(), intern])
+    );
+
+    res.json({
+      documents: documents.map((document) => {
+        const intern = internsByUserId.get(
+          document.uploadedBy?._id?.toString()
+        );
+
+        return {
+          ...document.toObject(),
+          intern: intern
+            ? {
+                _id: intern._id,
+                fullName: intern.fullName,
+                applicationCode: intern.applicationCode
+              }
+            : null
+        };
+      })
+    });
   } catch (error) {
     next(error);
   }

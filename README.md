@@ -104,7 +104,7 @@ The calendar provides month, week and day views, event details, event creation, 
 
 ### Create the initial administrator
 
-The seed script no longer contains a default administrator password. Configure `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD` in the server environment before running `npm run seed`. Use a unique password of at least 16 characters and share it only through a secure channel. The interviewer account form accepts administrator-created initial passwords of at least 12 characters; a one-time activation/password-setup flow is not yet implemented. Never put real secrets in `.env.example` or a release ZIP.
+The seed script no longer contains a default administrator password. Configure `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD` in the server environment before running `npm run seed`. Use a unique password of at least 16 characters and share it only through a secure channel. To reset an existing admin password, update `INITIAL_ADMIN_PASSWORD` and run `npm --prefix server run seed -- --reset-password` from the repository root. This only resets the configured account when it has the admin role. The interviewer account form accepts administrator-created initial passwords of at least 12 characters; a one-time activation/password-setup flow is not yet implemented. Never put real secrets in `.env.example` or a release ZIP.
 
 ## Environment files
 
