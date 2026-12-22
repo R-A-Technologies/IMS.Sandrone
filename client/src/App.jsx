@@ -234,6 +234,14 @@ function Login() {
 function Register() {
   const nav = useNavigate();
 
+  const [institutions, setInstitutions] = React.useState([]);
+  const [collegeSelection, setCollegeSelection] = React.useState('');
+  const [collegeQuery, setCollegeQuery] = React.useState('');
+  const [collegeSuggestionsOpen, setCollegeSuggestionsOpen] = React.useState(false);
+  const [activeCollegeSuggestion, setActiveCollegeSuggestion] = React.useState(-1);
+  const [otherDepartment, setOtherDepartment] = React.useState('');
+  const [institutionError, setInstitutionError] = React.useState('');
+
   const [form, setForm] = React.useState({
     name: '',
     email: '',
@@ -247,6 +255,153 @@ function Register() {
   });
 
   const [error, setError] = React.useState('');
+
+  React.useEffect(() => {
+    let active = true;
+
+    const loadInstitutions = async () => {
+      let aicteInstitutions = [];
+
+      try {
+        const response = await fetch(
+          'https://all-india-institutions-data.vercel.app/api/institutions/states/tamil-nadu'
+        );
+        if (!response.ok) {
+          throw new Error(`AICTE institution API returned ${response.status}.`);
+        }
+
+        const payload = await response.json();
+        if (!Array.isArray(payload.data)) {
+          throw new Error('AICTE institution API returned an invalid response.');
+        }
+
+        const byNormalizedName = new Map();
+        for (const record of payload.data) {
+          if (!record || typeof record.institute_name !== 'string') continue;
+
+          const name = record.institute_name.trim().replace(/\s+/g, ' ');
+          if (!name) continue;
+
+          const key = name.toLocaleLowerCase('en');
+          const district = typeof record.district === 'string'
+            ? record.district.trim().toLocaleLowerCase('en').replace(/\b[a-z]/g, letter => letter.toUpperCase())
+            : '';
+          const state = typeof record.state === 'string'
+            ? record.state.trim()
+            : 'Tamil Nadu';
+          const institution = byNormalizedName.get(key) || {
+            name,
+            location: [district, state].filter(Boolean).join(', '),
+            departments: new Map()
+          };
+
+          if (!institution.location && (district || state)) {
+            institution.location = [district, state].filter(Boolean).join(', ');
+          }
+
+          for (const programme of Array.isArray(record.programmes) ? record.programmes : []) {
+            if (typeof programme?.course !== 'string') continue;
+            const department = programme.course.trim().replace(/\s+/g, ' ');
+            if (department) {
+              institution.departments.set(
+                department.toLocaleLowerCase('en'),
+                department
+              );
+            }
+          }
+
+          byNormalizedName.set(key, institution);
+        }
+
+        const collator = new Intl.Collator('en', {
+          sensitivity: 'base',
+          numeric: true
+        });
+        aicteInstitutions = [...byNormalizedName.values()].map(institution => ({
+          ...institution,
+          departments: [...institution.departments.values()]
+            .sort((a, b) => collator.compare(a, b))
+        }));
+      } catch (loadError) {
+        console.error('Unable to load Tamil Nadu AICTE institutions:', loadError);
+        if (active) {
+          setInstitutionError(
+            'Unable to load the Tamil Nadu AICTE list. You can still enter yours as an unlisted institution.'
+          );
+        }
+      }
+
+      let listedInstitutions = [];
+
+      try {
+        const { data } = await api.get('/institutions');
+        if (!Array.isArray(data)) {
+          throw new Error('Institution directory response was invalid.');
+        }
+        listedInstitutions = data
+          .filter(institution => typeof institution.name === 'string')
+          .map(institution => ({
+            name: institution.name.trim().replace(/\s+/g, ' '),
+            location: '',
+            departments: []
+          }))
+          .filter(institution => institution.name);
+      } catch (loadError) {
+        console.warn('Unable to load additional listed institutions:', loadError);
+      }
+
+      if (!active) return;
+
+      const byNormalizedName = new Map();
+      for (const institution of [...aicteInstitutions, ...listedInstitutions]) {
+        const key = institution.name.toLocaleLowerCase('en');
+        if (!byNormalizedName.has(key)) {
+          byNormalizedName.set(key, institution);
+        }
+      }
+
+      const collator = new Intl.Collator('en', {
+        sensitivity: 'base',
+        numeric: true
+      });
+      setInstitutions(
+        [...byNormalizedName.values()]
+          .sort((a, b) => collator.compare(a.name, b.name))
+      );
+    };
+
+    loadInstitutions();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const matchingInstitutions = React.useMemo(() => {
+    const query = collegeQuery.trim().toLocaleLowerCase('en');
+    if (query.length < 2) return [];
+
+    return institutions
+      .filter(institution =>
+        institution.name.toLocaleLowerCase('en').includes(query)
+      )
+      .slice(0, 10);
+  }, [collegeQuery, institutions]);
+
+  const selectCollege = institution => {
+    setCollegeQuery(institution.name);
+    setCollegeSelection(institution.name);
+    setForm(current => ({ ...current, department: '' }));
+    setOtherDepartment('');
+    setCollegeSuggestionsOpen(false);
+    setActiveCollegeSuggestion(-1);
+  };
+
+  const selectedInstitution = institutions.find(
+    institution =>
+      institution.name.toLocaleLowerCase('en') ===
+      collegeSelection.toLocaleLowerCase('en')
+  );
 
   const change = e => {
     setForm({
@@ -281,7 +436,13 @@ function Register() {
             e.preventDefault();
 
             try {
-              await api.post('/auth/register', form);
+              await api.post('/auth/register', {
+                ...form,
+                college: collegeSelection || collegeQuery.trim(),
+                department: form.department === '__other__'
+                  ? otherDepartment.trim()
+                  : form.department
+              });
               nav('/login');
             } catch (err) {
               setError(
@@ -292,13 +453,8 @@ function Register() {
         >
           {[
             ['name', 'Full name'],
-            ['email', 'Email address'],
-            ['password', 'Password'],
             ['phone', 'Phone'],
-            ['college', 'College / University'],
-            ['department', 'Department'],
-            ['course', 'Course'],
-            ['industry', 'Preferred industry']
+            ['email', 'Email address']
           ].map(([name, label]) => (
             <div className="field" key={name}>
               <label>{label}</label>
@@ -318,6 +474,174 @@ function Register() {
               />
             </div>
           ))}
+
+          <div className="field">
+            <label htmlFor="department">Department</label>
+
+            {selectedInstitution?.departments.length ? (
+              <select
+                id="department"
+                name="department"
+                value={form.department === '__other__' ? '__other__' : form.department}
+                onChange={event => {
+                  setForm({ ...form, department: event.target.value });
+                  if (event.target.value !== '__other__') {
+                    setOtherDepartment('');
+                  }
+                }}
+              >
+                <option value="">Select a department</option>
+                {selectedInstitution.departments.map(department => (
+                  <option key={department} value={department}>
+                    {department}
+                  </option>
+                ))}
+                <option value="__other__">Other (not listed)</option>
+              </select>
+            ) : (
+              <input
+                id="department"
+                name="department"
+                type="text"
+                value={form.department}
+                onChange={change}
+              />
+            )}
+
+            {form.department === '__other__' && (
+              <input
+                aria-label="Enter another department"
+                placeholder="Enter department"
+                value={otherDepartment}
+                onChange={event => setOtherDepartment(event.target.value)}
+              />
+            )}
+          </div>
+
+          {[
+            ['password', 'Password'],
+            ['course', 'Course']
+          ].map(([name, label]) => (
+            <div className="field" key={name}>
+              <label>{label}</label>
+
+              <input
+                name={name}
+                type={name === 'password' ? 'password' : 'text'}
+                value={form[name]}
+                onChange={change}
+                required={name === 'password'}
+              />
+            </div>
+          ))}
+
+          <div className="field">
+            <label htmlFor="college-search">College / University</label>
+
+            <div
+              className="college-autocomplete"
+              onBlur={event => {
+                if (!event.currentTarget.contains(event.relatedTarget)) {
+                  setCollegeSuggestionsOpen(false);
+                }
+              }}
+            >
+              <input
+                id="college-search"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={collegeSuggestionsOpen && collegeQuery.trim().length >= 2}
+                aria-controls="college-suggestions"
+                aria-activedescendant={
+                  activeCollegeSuggestion >= 0
+                    ? `college-option-${activeCollegeSuggestion}`
+                    : undefined
+                }
+                autoComplete="off"
+                placeholder="Type at least 2 letters to search"
+                maxLength={200}
+                value={collegeQuery}
+                onFocus={() => setCollegeSuggestionsOpen(true)}
+                onChange={event => {
+                  setCollegeQuery(event.target.value);
+                  setCollegeSelection('');
+                  setForm(current => ({ ...current, department: '' }));
+                  setOtherDepartment('');
+                  setCollegeSuggestionsOpen(true);
+                  setActiveCollegeSuggestion(-1);
+                }}
+                onKeyDown={event => {
+                  if (!collegeSuggestionsOpen || !matchingInstitutions.length) {
+                    if (event.key === 'Escape') setCollegeSuggestionsOpen(false);
+                    return;
+                  }
+
+                  if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    setActiveCollegeSuggestion(index =>
+                      (index + 1) % matchingInstitutions.length
+                    );
+                  } else if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    setActiveCollegeSuggestion(index =>
+                      index <= 0 ? matchingInstitutions.length - 1 : index - 1
+                    );
+                  } else if (event.key === 'Enter' && activeCollegeSuggestion >= 0) {
+                    event.preventDefault();
+                    selectCollege(matchingInstitutions[activeCollegeSuggestion]);
+                  } else if (event.key === 'Escape') {
+                    setCollegeSuggestionsOpen(false);
+                  }
+                }}
+              />
+
+              {collegeSuggestionsOpen && collegeQuery.trim().length >= 2 && (
+                <div
+                  className="college-suggestions"
+                  id="college-suggestions"
+                  role="listbox"
+                >
+                  {matchingInstitutions.map((institution, index) => (
+                    <div
+                      id={`college-option-${index}`}
+                      className={`college-suggestion ${
+                        index === activeCollegeSuggestion ? 'is-active' : ''
+                      }`}
+                      key={institution.name}
+                      role="option"
+                      aria-selected={collegeSelection === institution.name}
+                      onMouseDown={event => event.preventDefault()}
+                      onClick={() => selectCollege(institution)}
+                    >
+                      <span>{institution.name}</span>
+                      {institution.location && (
+                        <small>({institution.location})</small>
+                      )}
+                    </div>
+                  ))}
+
+                  {!matchingInstitutions.length && (
+                    <div className="college-suggestion-empty">
+                      No matches. You can enter this institution name as-is.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {institutionError && <small className="muted">{institutionError}</small>}
+          </div>
+
+          <div className="field">
+            <label>Preferred industry</label>
+
+            <input
+              name="industry"
+              type="text"
+              value={form.industry}
+              onChange={change}
+            />
+          </div>
 
           <div className="field full">
             <label>Why are you interested?</label>

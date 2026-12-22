@@ -27,7 +27,7 @@ cd server
 cp .env.example .env
 ```
 
-Set `MONGO_URI`, `JWT_SECRET` (long random secret), `CLIENT_URL`, and `PUBLIC_API_URL` in `.env`.
+Set `MONGODB_URI` (or `MONGO_URI`) to a valid `mongodb://` or `mongodb+srv://` connection string, plus `JWT_SECRET` (long random secret), `CLIENT_URL`, and `PUBLIC_API_URL` in `.env`. The backend loads `server/.env` regardless of the directory used to start it and will not listen until MongoDB connects.
 
 ```bash
 npm install

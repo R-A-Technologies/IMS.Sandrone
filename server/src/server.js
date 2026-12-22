@@ -1,9 +1,9 @@
-import 'dotenv/config';
+import './config/env.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import './config/db.js';
+import connectDB from './config/db.js';
 import { fileURLToPath } from 'node:url';
 
 import authRoutes from './routes/auth.routes.js';
@@ -19,6 +19,7 @@ import mediaRoutes from './routes/media.routes.js';
 import adminRoutes from './routes/admin.routes.js';
 import interviewRoutes from './routes/interview.routes.js';
 import calendarRoutes from './routes/calendar.routes.js';
+import institutionRoutes from './routes/institution.js';
 
 import path from 'node:path';
 
@@ -30,7 +31,10 @@ const app = express();
 
 app.use(helmet());
 // const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173').split(',').map(value => value.trim()).filter(Boolean);
-const allowedOrigins = 'http://localhost:5000'
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map(value => value.trim())
+  .filter(Boolean);
 
 app.use(cors({
   origin(origin, callback) {
@@ -54,6 +58,7 @@ app.use('/api/platform', platformRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/interviews', interviewRoutes);
 app.use('/api/calendar', calendarRoutes);
+app.use('/api/institutions', institutionRoutes);
 app.use('/api/media', mediaRoutes);
 app.use('/media', express.static(path.resolve('public_media'), { fallthrough: false, maxAge: '1d', setHeaders: (res) => res.setHeader('X-Content-Type-Options','nosniff') }));
 app.use('/api/auth', authRoutes);
@@ -83,6 +88,7 @@ app.get('*', (req, res, next) => {
 
 const port = process.env.PORT || 5000;
 
+await connectDB();
 app.listen(port, '0.0.0.0', () => {
   console.log(`saandrone API listening on ${port}`);
 });

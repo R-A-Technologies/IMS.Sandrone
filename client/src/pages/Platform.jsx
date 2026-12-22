@@ -494,6 +494,8 @@ export function AdminPlatform() {
   const [mentors, setMentors] = React.useState([]);
   const [companies, setCompanies] = React.useState([]);
   const [requirements, setRequirements] = React.useState([]);
+  const [institutions, setInstitutions] = React.useState([]);
+  const [institutionName, setInstitutionName] = React.useState('');
 
   const [selected, setSelected] = React.useState([]);
   const [mentorMap, setMentorMap] = React.useState({});
@@ -517,17 +519,19 @@ export function AdminPlatform() {
     setLoading(true);
 
     try {
-      const [a, b, c, d] = await Promise.all([
+      const [a, b, c, d, e] = await Promise.all([
         api.get('/interns'),
         api.get('/platform/mentors'),
         api.get('/platform/companies'),
-        api.get('/platform/requirements')
+        api.get('/platform/requirements'),
+        api.get('/institutions/admin')
       ]);
 
       setInterns(a.data || []);
       setMentors(b.data || []);
       setCompanies(c.data || []);
       setRequirements(d.data || []);
+      setInstitutions(e.data || []);
     } catch (error) {
       setNotice(getError(error, 'Unable to load administration data.'));
     } finally {
@@ -562,6 +566,29 @@ export function AdminPlatform() {
       await load();
     } catch (error) {
       setNotice(getError(error, 'Requirement update failed.'));
+    }
+  };
+
+  const addInstitution = async event => {
+    event.preventDefault();
+
+    try {
+      await api.post('/institutions', { name: institutionName });
+      setInstitutionName('');
+      setNotice('Institution added to the directory.');
+      await load();
+    } catch (error) {
+      setNotice(getError(error, 'Unable to add institution.'));
+    }
+  };
+
+  const updateInstitutionStatus = async (id, status) => {
+    try {
+      await api.patch(`/institutions/${id}`, { status });
+      setNotice(status === 'listed' ? 'Institution listed.' : 'Institution unlisted.');
+      await load();
+    } catch (error) {
+      setNotice(getError(error, 'Unable to update institution.'));
     }
   };
 
@@ -715,6 +742,67 @@ export function AdminPlatform() {
           <p className="muted">No company registrations.</p>
         )}
 
+      </section>
+
+      {/* INSTITUTION DIRECTORY */}
+
+      <section className="panel">
+        <h3>
+          <GraduationCap size={18} /> Institution directory
+        </h3>
+
+        <p className="muted">
+          Listed institutions appear in intern registration. New entries submitted by applicants need admin review.
+        </p>
+
+        <form className="form-grid" onSubmit={addInstitution}>
+          <div className="field">
+            <label htmlFor="institution-name">Add an institution</label>
+            <input
+              id="institution-name"
+              required
+              maxLength={200}
+              value={institutionName}
+              onChange={event => setInstitutionName(event.target.value)}
+              placeholder="College or university name"
+            />
+          </div>
+          <div className="full">
+            <Button type="submit">Add and list institution</Button>
+          </div>
+        </form>
+
+        {institutions.map(institution => (
+          <div className="platform-record record-line" key={institution._id}>
+            <div>
+              <b>{institution.name}</b>
+            </div>
+
+            <div>
+              <StatusBadge status={institution.status} />
+              <Button
+                onClick={() => updateInstitutionStatus(
+                  institution._id,
+                  institution.status === 'listed' ? 'unlisted' : 'listed'
+                )}
+              >
+                {institution.status === 'listed' ? 'Unlist' : 'List'}
+              </Button>
+              {institution.status === 'pending' && (
+                <Button
+                  variant="danger"
+                  onClick={() => updateInstitutionStatus(institution._id, 'unlisted')}
+                >
+                  Dismiss
+                </Button>
+              )}
+            </div>
+          </div>
+        ))}
+
+        {!institutions.length && (
+          <p className="muted">No institutions have been added yet.</p>
+        )}
       </section>
 
       {/* REQUIREMENTS */}
