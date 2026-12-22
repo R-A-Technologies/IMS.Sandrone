@@ -868,37 +868,45 @@ function Dashboard() {
         </div>
       </div>
 
-      <div className="stats-grid">
-        <StatCard
-          label="Total interns"
-          value={interns.length}
-          change="Registered in the program"
-          icon={Users}
-        />
+      {user.role !== 'intern' && (
+        <div className="stats-grid">
+          <StatCard
+            label="Total interns"
+            value={interns.length}
+            change="Registered in the program"
+            icon={Users}
+          />
 
-        <StatCard
-          label="Awaiting review"
-          value={pending}
-          change="Applications to review"
-          icon={Clock3}
-        />
+          <StatCard
+            label="Awaiting review"
+            value={pending}
+            change="Applications to review"
+            icon={Clock3}
+          />
 
-        <StatCard
-          label="Approved / active"
-          value={approved}
-          change="Moving forward"
-          icon={CheckCircle2}
-        />
+          <StatCard
+            label="Approved / active"
+            value={approved}
+            change="Moving forward"
+            icon={CheckCircle2}
+          />
 
-        <StatCard
-          label="Completed"
-          value={interns.filter(i => i.status === 'completed').length}
-          change="Finished internships"
-          icon={BriefcaseBusiness}
-        />
-      </div>
+          <StatCard
+            label="Completed"
+            value={interns.filter(i => i.status === 'completed').length}
+            change="Finished internships"
+            icon={BriefcaseBusiness}
+          />
+        </div>
+      )}
 
-      <div className="dashboard-grid">
+      <div
+        className={
+          user.role === 'intern'
+            ? 'dashboard-grid dashboard-grid-intern'
+            : 'dashboard-grid'
+        }
+      >
 
         <section className="panel">
           <div className="panel-title">
@@ -913,39 +921,41 @@ function Dashboard() {
           <PerformanceTrend />
         </section>
 
-        <section className="panel">
-          <div className="panel-title">
-            <div>
-              <span className="eyebrow">LATEST ACTIVITY</span>
-              <h3>Recent applications</h3>
+        {user.role !== 'intern' && (
+          <section className="panel">
+            <div className="panel-title">
+              <div>
+                <span className="eyebrow">LATEST ACTIVITY</span>
+                <h3>Recent applications</h3>
+              </div>
+
+              <Link to="/interns">View all →</Link>
             </div>
 
-            <Link to="/interns">View all →</Link>
-          </div>
+            {interns.slice(0, 5).map(i => (
+              <Link
+                to={`/interns/${i._id}`}
+                className="activity-row"
+                key={i._id}
+              >
+                <div className="avatar">
+                  {i.fullName?.[0]}
+                </div>
 
-          {interns.slice(0, 5).map(i => (
-            <Link
-              to={`/interns/${i._id}`}
-              className="activity-row"
-              key={i._id}
-            >
-              <div className="avatar">
-                {i.fullName?.[0]}
-              </div>
+                <div>
+                  <b>{i.fullName}</b>
+                  <small>{i.college || 'College not added'}</small>
+                </div>
 
-              <div>
-                <b>{i.fullName}</b>
-                <small>{i.college || 'College not added'}</small>
-              </div>
+                <StatusBadge status={i.status} />
+              </Link>
+            ))}
 
-              <StatusBadge status={i.status} />
-            </Link>
-          ))}
-
-          {!interns.length && (
-            <p className="muted">No applications yet.</p>
-          )}
-        </section>
+            {!interns.length && (
+              <p className="muted">No applications yet.</p>
+            )}
+          </section>
+        )}
 
       </div>
     </>

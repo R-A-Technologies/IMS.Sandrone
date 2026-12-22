@@ -29,8 +29,10 @@ const __dirname = path.dirname(__filename);
 const app = express();
 
 app.use(helmet());
-// const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173').split(',').map(value => value.trim()).filter(Boolean);
-const allowedOrigins = 'http://localhost:5000'
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map(value => value.trim())
+  .filter(Boolean);
 
 app.use(cors({
   origin(origin, callback) {
