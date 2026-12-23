@@ -145,8 +145,8 @@ function Login() {
   const { login } = useAuth();
   const nav = useNavigate();
 
-  const [email, setEmail] = React.useState();
-  const [password, setPassword] = React.useState();
+  const [email, setEmail] = React.useState('');
+  const [password, setPassword] = React.useState('');
   const [error, setError] = React.useState('');
 
   return (
@@ -154,7 +154,7 @@ function Login() {
       <div className="auth-card">
 
         <div className="brand">
-          <BrandLogo className="auth-brand-logo"/>
+          <BrandLogo className="auth-brand-logo" />
         </div>
 
         <div className="eyebrow">WELCOME BACK</div>
@@ -237,6 +237,13 @@ function Register() {
   // ========================================
   // FORM DATA
   // ========================================
+  const [institutions, setInstitutions] = React.useState([]);
+  const [collegeSelection, setCollegeSelection] = React.useState('');
+  const [collegeQuery, setCollegeQuery] = React.useState('');
+  const [collegeSuggestionsOpen, setCollegeSuggestionsOpen] = React.useState(false);
+  const [activeCollegeSuggestion, setActiveCollegeSuggestion] = React.useState(-1);
+  const [otherDepartment, setOtherDepartment] = React.useState('');
+  const [institutionError, setInstitutionError] = React.useState('');
 
   const [form, setForm] = React.useState({
     name: '',
@@ -286,6 +293,153 @@ function Register() {
       newTheme ? 'light' : 'dark'
     );
   };
+
+  React.useEffect(() => {
+    let active = true;
+
+    const loadInstitutions = async () => {
+      let aicteInstitutions = [];
+
+      try {
+        const response = await fetch(
+          'https://all-india-institutions-data.vercel.app/api/institutions/states/tamil-nadu'
+        );
+        if (!response.ok) {
+          throw new Error(`AICTE institution API returned ${response.status}.`);
+        }
+
+        const payload = await response.json();
+        if (!Array.isArray(payload.data)) {
+          throw new Error('AICTE institution API returned an invalid response.');
+        }
+
+        const byNormalizedName = new Map();
+        for (const record of payload.data) {
+          if (!record || typeof record.institute_name !== 'string') continue;
+
+          const name = record.institute_name.trim().replace(/\s+/g, ' ');
+          if (!name) continue;
+
+          const key = name.toLocaleLowerCase('en');
+          const district = typeof record.district === 'string'
+            ? record.district.trim().toLocaleLowerCase('en').replace(/\b[a-z]/g, letter => letter.toUpperCase())
+            : '';
+          const state = typeof record.state === 'string'
+            ? record.state.trim()
+            : 'Tamil Nadu';
+          const institution = byNormalizedName.get(key) || {
+            name,
+            location: [district, state].filter(Boolean).join(', '),
+            departments: new Map()
+          };
+
+          if (!institution.location && (district || state)) {
+            institution.location = [district, state].filter(Boolean).join(', ');
+          }
+
+          for (const programme of Array.isArray(record.programmes) ? record.programmes : []) {
+            if (typeof programme?.course !== 'string') continue;
+            const department = programme.course.trim().replace(/\s+/g, ' ');
+            if (department) {
+              institution.departments.set(
+                department.toLocaleLowerCase('en'),
+                department
+              );
+            }
+          }
+
+          byNormalizedName.set(key, institution);
+        }
+
+        const collator = new Intl.Collator('en', {
+          sensitivity: 'base',
+          numeric: true
+        });
+        aicteInstitutions = [...byNormalizedName.values()].map(institution => ({
+          ...institution,
+          departments: [...institution.departments.values()]
+            .sort((a, b) => collator.compare(a, b))
+        }));
+      } catch (loadError) {
+        console.error('Unable to load Tamil Nadu AICTE institutions:', loadError);
+        if (active) {
+          setInstitutionError(
+            'Unable to load the Tamil Nadu AICTE list. You can still enter yours as an unlisted institution.'
+          );
+        }
+      }
+
+      let listedInstitutions = [];
+
+      try {
+        const { data } = await api.get('/institutions');
+        if (!Array.isArray(data)) {
+          throw new Error('Institution directory response was invalid.');
+        }
+        listedInstitutions = data
+          .filter(institution => typeof institution.name === 'string')
+          .map(institution => ({
+            name: institution.name.trim().replace(/\s+/g, ' '),
+            location: '',
+            departments: []
+          }))
+          .filter(institution => institution.name);
+      } catch (loadError) {
+        console.warn('Unable to load additional listed institutions:', loadError);
+      }
+
+      if (!active) return;
+
+      const byNormalizedName = new Map();
+      for (const institution of [...aicteInstitutions, ...listedInstitutions]) {
+        const key = institution.name.toLocaleLowerCase('en');
+        if (!byNormalizedName.has(key)) {
+          byNormalizedName.set(key, institution);
+        }
+      }
+
+      const collator = new Intl.Collator('en', {
+        sensitivity: 'base',
+        numeric: true
+      });
+      setInstitutions(
+        [...byNormalizedName.values()]
+          .sort((a, b) => collator.compare(a.name, b.name))
+      );
+    };
+
+    loadInstitutions();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const matchingInstitutions = React.useMemo(() => {
+    const query = collegeQuery.trim().toLocaleLowerCase('en');
+    if (query.length < 2) return [];
+
+    return institutions
+      .filter(institution =>
+        institution.name.toLocaleLowerCase('en').includes(query)
+      )
+      .slice(0, 10);
+  }, [collegeQuery, institutions]);
+
+  const selectCollege = institution => {
+    setCollegeQuery(institution.name);
+    setCollegeSelection(institution.name);
+    setForm(current => ({ ...current, college: institution.name, department: '' }));
+    setOtherDepartment('');
+    setCollegeSuggestionsOpen(false);
+    setActiveCollegeSuggestion(-1);
+  };
+
+  const selectedInstitution = institutions.find(
+    institution =>
+      institution.name.toLocaleLowerCase('en') ===
+      collegeSelection.toLocaleLowerCase('en')
+  );
 
   // ========================================
   // OTP COUNTDOWN TIMER
@@ -341,7 +495,8 @@ function Register() {
     if (requestLock.current) return;
 
     if (
-      Object.values(form).some(value => !value.trim())
+      Object.values(form).some(value => !value.trim()) ||
+      (form.department === '__other__' && !otherDepartment.trim())
     ) {
       setError('Please complete all the required fields.');
       return;
@@ -443,6 +598,8 @@ function Register() {
 
       await api.post('/auth/register', {
         ...form,
+        college: collegeSelection || collegeQuery.trim(),
+        department: form.department === '__other__' ? otherDepartment.trim() : form.department.trim(),
         email: form.email.trim(),
         emailProof
       });
@@ -468,6 +625,7 @@ function Register() {
         );
 
       } else if (data?.code === 'NEW_OTP') {
+        setTimer(0);
 
         setError(
           data.message ||
@@ -798,6 +956,12 @@ function Register() {
           box-sizing: border-box;
         }
 
+        .college-autocomplete { position: relative; }
+        .college-suggestions { position: absolute; z-index: 20; top: 100%; left: 0; right: 0; max-height: 220px; overflow-y: auto; background: var(--reg-card); border: 1px solid var(--reg-border); border-radius: 9px; }
+        .college-suggestion, .college-suggestion-empty { padding: 9px 12px; font-size: 12px; }
+        .college-suggestion { cursor: pointer; }
+        .college-suggestion:hover, .college-suggestion.is-active { background: var(--reg-input); color: var(--reg-accent); }
+        .college-suggestion small { display: block; color: var(--reg-muted); }
         /* LIGHT THEME */
 
         .reg-wrapper[data-light="true"] {
@@ -1001,6 +1165,7 @@ function Register() {
         ======================================== */
 
         .reg-field input,
+        .reg-field select,
         .reg-field textarea {
           display: block;
 
@@ -1574,70 +1739,222 @@ function Register() {
               >
 
                 {fields.map(
-                  ([name, label, type, autoComplete]) => (
+                  ([name, label, type, autoComplete]) => {
+                    if (name === 'college') return <React.Fragment key={name}>
+                      <div className="reg-field">
+                        <label htmlFor="college-search">College / University</label>
 
-                    <div
-                      className="reg-field"
-                      key={name}
-                    >
+                        <div
+                          className="college-autocomplete"
+                          onBlur={event => {
+                            if (!event.currentTarget.contains(event.relatedTarget)) {
+                              setCollegeSuggestionsOpen(false);
+                            }
+                          }}
+                        >
+                          <input
+                            id="college-search"
+                            role="combobox"
+                            aria-autocomplete="list"
+                            aria-expanded={collegeSuggestionsOpen && collegeQuery.trim().length >= 2}
+                            aria-controls="college-suggestions"
+                            aria-activedescendant={
+                              activeCollegeSuggestion >= 0
+                                ? `college-option-${activeCollegeSuggestion}`
+                                : undefined
+                            }
+                            autoComplete="off"
+                            placeholder="Type at least 2 letters to search"
+                            maxLength={200}
+                            value={collegeQuery}
+                            required
+                            readOnly={Boolean(loading)}
+                            onFocus={() => setCollegeSuggestionsOpen(true)}
+                            onChange={event => {
+                              setCollegeQuery(event.target.value);
+                              setCollegeSelection('');
+                              setForm(current => ({ ...current, college: event.target.value, department: '' }));
+                              setOtherDepartment('');
+                              setCollegeSuggestionsOpen(true);
+                              setActiveCollegeSuggestion(-1);
+                            }}
+                            onKeyDown={event => {
+                              if (!collegeSuggestionsOpen || !matchingInstitutions.length) {
+                                if (event.key === 'Escape') setCollegeSuggestionsOpen(false);
+                                return;
+                              }
 
-                      <label htmlFor={'reg-' + name}>
+                              if (event.key === 'ArrowDown') {
+                                event.preventDefault();
+                                setActiveCollegeSuggestion(index =>
+                                  (index + 1) % matchingInstitutions.length
+                                );
+                              } else if (event.key === 'ArrowUp') {
+                                event.preventDefault();
+                                setActiveCollegeSuggestion(index =>
+                                  index <= 0 ? matchingInstitutions.length - 1 : index - 1
+                                );
+                              } else if (event.key === 'Enter' && activeCollegeSuggestion >= 0) {
+                                event.preventDefault();
+                                selectCollege(matchingInstitutions[activeCollegeSuggestion]);
+                              } else if (event.key === 'Escape') {
+                                setCollegeSuggestionsOpen(false);
+                              }
+                            }}
+                          />
 
-                        {label}
+                          {collegeSuggestionsOpen && collegeQuery.trim().length >= 2 && (
+                            <div
+                              className="college-suggestions"
+                              id="college-suggestions"
+                              role="listbox"
+                            >
+                              {matchingInstitutions.map((institution, index) => (
+                                <div
+                                  id={`college-option-${index}`}
+                                  className={`college-suggestion ${index === activeCollegeSuggestion ? 'is-active' : ''
+                                    }`}
+                                  key={institution.name}
+                                  role="option"
+                                  aria-selected={collegeSelection === institution.name}
+                                  onMouseDown={event => event.preventDefault()}
+                                  onClick={() => selectCollege(institution)}
+                                >
+                                  <span>{institution.name}</span>
+                                  {institution.location && (
+                                    <small>({institution.location})</small>
+                                  )}
+                                </div>
+                              ))}
 
-                        <span className="reg-required">
-                          {' '}*
-                        </span>
+                              {!matchingInstitutions.length && (
+                                <div className="college-suggestion-empty">
+                                  No matches. You can enter this institution name as-is.
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
 
-                      </label>
+                        {institutionError && <small className="muted">{institutionError}</small>}
+                      </div>
+                    </React.Fragment>;
+                    if (name === 'department') return <React.Fragment key={name}>
+                      <div className="reg-field">
+                        <label htmlFor="department">Department</label>
 
-                      <input
-                        id={'reg-' + name}
-                        name={name}
-                        type={type}
-                        autoComplete={autoComplete}
-                        value={form[name]}
-                        onChange={change}
-                        readOnly={Boolean(loading)}
-                        minLength={
-                          name === 'password'
-                            ? 8
-                            : undefined
-                        }
-                        placeholder={
-                          name === 'password'
-                            ? 'Minimum 8 characters'
-                            : ''
-                        }
-                        required
-                      />
+                        {selectedInstitution?.departments.length ? (
+                          <select
+                            id="department"
+                            required
+                            disabled={Boolean(loading)}
+                            name="department"
+                            value={form.department === '__other__' ? '__other__' : form.department}
+                            onChange={event => {
+                              setForm({ ...form, department: event.target.value });
+                              if (event.target.value !== '__other__') {
+                                setOtherDepartment('');
+                              }
+                            }}
+                          >
+                            <option value="">Select a department</option>
+                            {selectedInstitution.departments.map(department => (
+                              <option key={department} value={department}>
+                                {department}
+                              </option>
+                            ))}
+                            <option value="__other__">Other (not listed)</option>
+                          </select>
+                        ) : (
+                          <input
+                            id="department"
+                            required
+                            disabled={Boolean(loading)}
+                            name="department"
+                            type="text"
+                            value={form.department}
+                            onChange={change}
+                          />
+                        )}
 
-                    </div>
+                        {form.department === '__other__' && (
+                          <input
+                            aria-label="Enter another department"
+                            placeholder="Enter department"
+                            value={otherDepartment}
+                            required
+                            readOnly={Boolean(loading)}
+                            onChange={event => setOtherDepartment(event.target.value)}
+                            className = "mt-2"
+                          />
+                        )}
+                      </div>
+                    </React.Fragment>;
+                    return (
 
-                  )
+                      <div
+                        className="reg-field"
+                        key={name}
+                      >
+
+                        <label htmlFor={'reg-' + name}>
+
+                          {label}
+
+                          <span className="reg-required">
+                            {' '}*
+                          </span>
+
+                        </label>
+
+                        <input
+                          id={'reg-' + name}
+                          name={name}
+                          type={type}
+                          autoComplete={autoComplete}
+                          value={form[name]}
+                          onChange={change}
+                          readOnly={Boolean(loading)}
+                          minLength={
+                            name === 'password'
+                              ? 8
+                              : undefined
+                          }
+                          placeholder={
+                            name === 'password'
+                              ? 'Minimum 8 characters'
+                              : ''
+                          }
+                          required
+                        />
+
+                      </div>
+
+                    );
+                  }
                 )}
 
                 {/* EXPECTED OUTCOMES OF THIS INTERNSHIP */}
 
-<div className="reg-field reg-full">
+                <div className="reg-field reg-full">
 
-  <label htmlFor="reg-applicationNote">
-    Expected outcomes of this internship
-    <span className="reg-required"> *</span>
-  </label>
+                  <label htmlFor="reg-applicationNote">
+                    Expected outcomes of this internship
+                    <span className="reg-required"> *</span>
+                  </label>
 
-  <textarea
-    id="reg-applicationNote"
-    name="applicationNote"
-    rows="2"
-    value={form.applicationNote}
-    onChange={change}
-    readOnly={Boolean(loading)}
-    placeholder="What do you hope to learn or achieve during this internship?"
-    required
-  />
+                  <textarea
+                    id="reg-applicationNote"
+                    name="applicationNote"
+                    rows="2"
+                    value={form.applicationNote}
+                    onChange={change}
+                    readOnly={Boolean(loading)}
+                    placeholder="What do you hope to learn or achieve during this internship?"
+                    required
+                  />
 
-</div>
+                </div>
 
                 {/* ERROR MESSAGE */}
 
@@ -1715,7 +2032,6 @@ function Register() {
           <div className="reg-otp-card">
 
             {/* THEME SWITCH */}
-
             <div className="reg-otp-theme">
               {themeButton}
             </div>
@@ -1943,9 +2259,7 @@ function Register() {
               </button>
 
             </div>
-
           </div>
-
         </div>
 
       )}
@@ -1973,10 +2287,10 @@ function Shell() {
     // Administrative and mentor workspaces
     ...(['admin', 'supervisor'].includes(user.role)
       ? [
-          ['Intern registry', '/interns', Users],
-          ['Reviews', '/reviews', ClipboardCheck],
-          ['Performance', '/performance', ChartNoAxesCombined]
-        ]
+        ['Intern registry', '/interns', Users],
+        ['Reviews', '/reviews', ClipboardCheck],
+        ['Performance', '/performance', ChartNoAxesCombined]
+      ]
       : []),
 
     // Shared scheduling workspace
@@ -1987,40 +2301,40 @@ function Shell() {
     // Intern navigation
     ...(user.role === 'intern'
       ? [
-          ['Approval letters', '/letters', FileText],
-          ['My progress', '/progress', ChartNoAxesCombined],
-          ['Mentor chat', '/mentor-chat', Bell],
-          ['Profile & voice', '/profile-media', Users],
-          ['Professional ID', '/identity-card', CreditCard],
-          ['My Documents', '/documents', FileText],
-          ['My performance', '/performance', ChartNoAxesCombined]
-        ]
+        ['Approval letters', '/letters', FileText],
+        ['My progress', '/progress', ChartNoAxesCombined],
+        ['Mentor chat', '/mentor-chat', Bell],
+        ['Profile & voice', '/profile-media', Users],
+        ['Professional ID', '/identity-card', CreditCard],
+        ['My Documents', '/documents', FileText],
+        ['My performance', '/performance', ChartNoAxesCombined]
+      ]
       : []),
 
     // Admin navigation
     ...(user.role === 'admin'
       ? [
-          ['Allocation & companies', '/admin/platform', Building2],
-          ['System settings', '/admin/settings', Settings],
-          ['Approval letter settings', '/admin/letter-settings', FileText],
-          ['Interview question bank', '/interviews/questions', ClipboardCheck],
-          ['Document Verification', '/admin/documents', ClipboardCheck]
-        ]
+        ['Allocation & companies', '/admin/platform', Building2],
+        ['System settings', '/admin/settings', Settings],
+        ['Approval letter settings', '/admin/letter-settings', FileText],
+        ['Interview question bank', '/interviews/questions', ClipboardCheck],
+        ['Document Verification', '/admin/documents', ClipboardCheck]
+      ]
       : []),
 
     // Supervisor navigation
     ...(user.role === 'supervisor'
       ? [
-          ['Mentor desk', '/mentor-desk', ClipboardCheck],
-          ['Document Verification', '/admin/documents', ClipboardCheck]
-        ]
+        ['Mentor desk', '/mentor-desk', ClipboardCheck],
+        ['Document Verification', '/admin/documents', ClipboardCheck]
+      ]
       : []),
 
     // Company navigation
     ...(user.role === 'company'
       ? [
-          ['Company workspace', '/company', BriefcaseBusiness]
-        ]
+        ['Company workspace', '/company', BriefcaseBusiness]
+      ]
       : [])
   ];
 
@@ -2389,12 +2703,12 @@ function Dashboard() {
 
   React.useEffect(() => {
     if (user.role === 'interviewer') {
-      api.get('/interviews').then(r => setInterviews(r.data || [])).catch(() => {});
+      api.get('/interviews').then(r => setInterviews(r.data || [])).catch(() => { });
     }
     if (['admin', 'supervisor', 'intern'].includes(user.role)) {
       api.get('/interns')
         .then(r => setInterns(r.data))
-        .catch(() => {});
+        .catch(() => { });
     }
   }, [user.role]);
 
@@ -2419,10 +2733,10 @@ function Dashboard() {
           action={<Link to="/calendar" className="btn btn-primary">Open interview calendar</Link>}
         />
         <div className="stats-grid">
-          <StatCard label="Assigned interviews" value={interviews.length} change="Your interview history" icon={CalendarDays}/>
-          <StatCard label="Upcoming" value={upcoming.length} change="Scheduled appointments" icon={Clock3}/>
-          <StatCard label="Pending assessments" value={pending.length} change="Require your review" icon={ClipboardCheck}/>
-          <StatCard label="Completed" value={interviews.filter(item => item.status === 'completed').length} change="Submitted interviews" icon={CheckCircle2}/>
+          <StatCard label="Assigned interviews" value={interviews.length} change="Your interview history" icon={CalendarDays} />
+          <StatCard label="Upcoming" value={upcoming.length} change="Scheduled appointments" icon={Clock3} />
+          <StatCard label="Pending assessments" value={pending.length} change="Require your review" icon={ClipboardCheck} />
+          <StatCard label="Completed" value={interviews.filter(item => item.status === 'completed').length} change="Submitted interviews" icon={CheckCircle2} />
         </div>
         <section className="panel">
           <div className="panel-title"><div><span className="eyebrow">MY SCHEDULE</span><h3>Assigned interviews</h3></div><Link to="/calendar">Open calendar →</Link></div>
@@ -2432,7 +2746,7 @@ function Dashboard() {
               { key: 'candidate', label: 'Candidate', render: row => <div className="person-cell"><div className="avatar">{row.candidate?.fullName?.[0] || 'C'}</div><div><b>{row.candidate?.fullName || 'Candidate'}</b><small>{row.candidate?.email || '—'}</small></div></div> },
               { key: 'startAt', label: 'Date & time', render: row => new Date(row.startAt).toLocaleString('en-IN', { timeZone: row.timezone || 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) },
               { key: 'industry', label: 'Industry' },
-              { key: 'status', label: 'Status', render: row => <StatusBadge status={row.status}/> }
+              { key: 'status', label: 'Status', render: row => <StatusBadge status={row.status} /> }
             ]}
           />
         </section>
@@ -2576,7 +2890,7 @@ function Interns() {
   const load = () => {
     api.get('/interns')
       .then(r => setRows(r.data))
-      .catch(() => {});
+      .catch(() => { });
   };
 
   React.useEffect(() => {
@@ -2678,11 +2992,11 @@ function InternDetail() {
 
     api.get('/comments', { params: { internId: id } })
       .then(r => setComments(r.data))
-      .catch(() => {});
+      .catch(() => { });
 
     api.get('/reviews', { params: { internId: id } })
       .then(r => setReviews(r.data))
-      .catch(() => {});
+      .catch(() => { });
   }, [id]);
 
   if (!intern) {
@@ -2709,9 +3023,9 @@ function InternDetail() {
 
   const avg = reviews.length
     ? reviews.reduce(
-        (s, r) => s + Object.values(r.scores).reduce((a, b) => a + b, 0) / 5,
-        0
-      ) / reviews.length
+      (s, r) => s + Object.values(r.scores).reduce((a, b) => a + b, 0) / 5,
+      0
+    ) / reviews.length
     : 0;
 
   return (
@@ -2877,11 +3191,11 @@ function Reviews() {
   const load = () => {
     api.get('/interns')
       .then(r => setInterns(r.data))
-      .catch(() => {});
+      .catch(() => { });
 
     api.get('/reviews')
       .then(r => setReviews(r.data))
-      .catch(() => {});
+      .catch(() => { });
   };
 
   React.useEffect(() => {
@@ -3030,7 +3344,7 @@ function Performance() {
   React.useEffect(() => {
     api.get('/reviews')
       .then(r => setReviews(r.data))
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const scores = reviews[0]?.scores || {
