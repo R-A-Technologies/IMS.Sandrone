@@ -1334,6 +1334,54 @@ select option {
   background: var(--surface);
 }
 
+.college-autocomplete {
+  position: relative;
+}
+
+.college-suggestions {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  right: 0;
+  left: 0;
+  max-height: 280px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.college-suggestion {
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+  padding: 10px 12px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.college-suggestion + .college-suggestion {
+  border-top: 1px solid var(--border);
+}
+
+.college-suggestion:hover,
+.college-suggestion.is-active {
+  background: var(--surface-hover);
+}
+
+.college-suggestion small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.college-suggestion-empty {
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 /* ------------------------- Charts ------------------------- */
 
 .chart-wrap {

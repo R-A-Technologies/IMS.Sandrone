@@ -1,27 +1,33 @@
 
-import dns from 'node:dns';
 import mongoose from 'mongoose';
+import './env.js';
 
-// Configure DNS before connecting to MongoDB Atlas
-dns.setServers(['8.8.8.8', '8.8.4.4']);
+export function getMongoUri() {
+  const uri = process.env.MONGODB_URI || process.env.MONGO_URI;
 
-const connectDB = async () => {
-  try {
-    const uri = process.env.MONGO_URI;
-
-    if (!uri) {
-      throw new Error('MONGO_URI is missing from .env');
-    }
-
-    await mongoose.connect(uri);
-
-    console.log('MongoDB connected successfully');
-  } catch (error) {
-    console.error('MongoDB connection failed:', error.message);
-    process.exit(1);
+  if (!uri) {
+    throw new Error('Set MONGODB_URI in server/.env (MONGO_URI is also supported).');
   }
-};
 
-connectDB();
+  let parsedUri;
+  try {
+    parsedUri = new URL(uri);
+  } catch {
+    throw new Error('The MongoDB connection string is invalid. Check its URI format and credentials.');
+  }
 
-export default connectDB;
+  if (!['mongodb:', 'mongodb+srv:'].includes(parsedUri.protocol)) {
+    throw new Error('The MongoDB connection string must start with mongodb:// or mongodb+srv://.');
+  }
+
+  return uri;
+}
+
+export default async function connectDB() {
+  await mongoose.connect(getMongoUri(), {
+    serverSelectionTimeoutMS: 10000
+  });
+
+  console.log('MongoDB connected successfully');
+  return mongoose.connection;
+}
