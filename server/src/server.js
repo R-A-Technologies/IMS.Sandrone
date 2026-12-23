@@ -7,6 +7,7 @@ import './config/db.js';
 import { fileURLToPath } from 'node:url';
 
 import authRoutes from './routes/auth.routes.js';
+import otpRoutes from './routes/otp.routes.js';
 import internRoutes from './routes/intern.routes.js';
 import commentRoutes from './routes/comment.routes.js';
 import reviewRoutes from './routes/review.routes.js';
@@ -56,6 +57,7 @@ app.use('/api/interviews', interviewRoutes);
 app.use('/api/calendar', calendarRoutes);
 app.use('/api/media', mediaRoutes);
 app.use('/media', express.static(path.resolve('public_media'), { fallthrough: false, maxAge: '1d', setHeaders: (res) => res.setHeader('X-Content-Type-Options','nosniff') }));
+app.use('/api/auth', otpRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/interns', internRoutes);
 app.use('/api/comments', commentRoutes);
