@@ -5,4 +5,6 @@ node_modules/
 dist/
 private_uploads/*
 public_media/*
+/server/private_uploads/
+/server/public_media/
 *.log
