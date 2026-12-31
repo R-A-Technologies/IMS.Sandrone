@@ -9,6 +9,16 @@ import { Notification, ActivityLog } from '../models/Platform.js';
 import { Interview, InterviewQuestion, InterviewQuestionCategory } from '../models/Interview.js';
 import { sendSystemEmail } from '../utils/mailer.js';
 
+// Newly added imports
+import InterviewAvailability from '../models/InterviewAvailability.js';
+
+import {
+  SLOT_DURATION,
+  matchInterviewSlot,
+  withInterviewSchedulingLock
+} from '../services/interviewScheduler.js';
+
+
 const router = Router();
 router.use(protect);
 const DAY = 24 * 60 * 60 * 1000;
@@ -61,14 +71,50 @@ async function mentorCanManage(user, internId) {
   if (!isMentor(user)) return true;
   return Boolean(await Intern.exists({ _id: internId, supervisor: user._id }));
 }
-async function hasConflict({ interviewerId, candidateId, startAt, endAt, excludeId }) {
-  const window = { startAt: { $lt: endAt }, endAt: { $gt: startAt }, status: { $nin: ['cancelled'] } };
-  const [interviewerConflict, candidateConflict] = await Promise.all([
-    Interview.exists({ ...window, interviewer: interviewerId, ...(excludeId ? { _id: { $ne: excludeId } } : {}) }),
-    Interview.exists({ ...window, candidate: candidateId, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })
-  ]);
-  return { interviewerConflict: Boolean(interviewerConflict), candidateConflict: Boolean(candidateConflict) };
+async function hasConflict({
+  interviewerId,
+  candidateId,
+  startAt,
+  endAt,
+  excludeId,
+  session
+}) {
+  const window = {
+    startAt: { $lt: endAt },
+    endAt: { $gt: startAt },
+    status: { $nin: ['cancelled'] }
+  };
+
+  const exclude = excludeId
+    ? { _id: { $ne: excludeId } }
+    : {};
+
+  const interviewerQuery = Interview.exists({
+    ...window,
+    interviewer: interviewerId,
+    ...exclude
+  });
+
+  const candidateQuery = Interview.exists({
+    ...window,
+    candidate: candidateId,
+    ...exclude
+  });
+
+  if (session) {
+    interviewerQuery.session(session);
+    candidateQuery.session(session);
+  }
+
+  const interviewerConflict = await interviewerQuery;
+  const candidateConflict = await candidateQuery;
+
+  return {
+    interviewerConflict: Boolean(interviewerConflict),
+    candidateConflict: Boolean(candidateConflict)
+  };
 }
+
 function validTimezone(value) {
   try { new Intl.DateTimeFormat('en-US', { timeZone: value || 'Asia/Kolkata' }); return true; }
   catch { return false; }
@@ -218,10 +264,67 @@ router.post('/', allow('admin', 'supervisor'), async (req, res) => {
   const questionIds = Array.isArray(req.body.questionIds) ? req.body.questionIds.filter(idOk) : [];
   const questions = questionIds.length ? await InterviewQuestion.find({ _id: { $in: questionIds }, active: true }).populate('category', 'name') : [];
   const snapshots = questions.map(q => ({ questionId: q._id, version: q.version, title: q.title, description: q.description, categoryName: q.category?.name || '', questionType: q.questionType, maxMarks: q.maxMarks, evaluationInstructions: q.evaluationInstructions, evaluationPoints: q.evaluationPoints.map(p => ({ label: p.label, description: p.description, maxMarks: p.maxMarks, weight: p.weight, required: p.required, ratingScale: p.ratingScale })) }));
-  const interview = await Interview.create({
-    candidate: candidate._id, interviewer: interviewer._id, industry: String(req.body.industry ?? candidate.industry ?? '').slice(0, 120), degree: String(req.body.degree ?? '').slice(0, 120), course: String(req.body.course ?? candidate.course ?? '').slice(0, 120), startAt, endAt,
-    timezone: String(req.body.timezone || 'Asia/Kolkata').slice(0, 100), mode: ['online', 'onsite', 'phone'].includes(req.body.mode) ? req.body.mode : 'online', meetingLink: String(req.body.meetingLink || '').slice(0, 1000), location: String(req.body.location || '').slice(0, 500), instructions: String(req.body.instructions || '').slice(0, 5000), internalNotes: String(req.body.internalNotes || '').slice(0, 5000), questions: snapshots, createdBy: req.user._id
-  });
+  const booking = await withInterviewSchedulingLock(
+    async session => {
+
+      const conflicts = await hasConflict({
+        interviewerId,
+        candidateId,
+        startAt,
+        endAt,
+        session
+      });
+
+      if (conflicts.interviewerConflict) {
+        return {
+          conflict: 'The interviewer already has an interview during this time.'
+        };
+      }
+
+      if (conflicts.candidateConflict) {
+        return {
+          conflict: 'The candidate already has an interview during this time.'
+        };
+      }
+
+      const [interview] = await Interview.create([{
+        candidate: candidate._id,
+        interviewer: interviewer._id,
+        industry: String(
+          req.body.industry ?? candidate.industry ?? ''
+        ).slice(0, 120),
+        degree: String(req.body.degree ?? '').slice(0, 120),
+        course: String(
+          req.body.course ?? candidate.course ?? ''
+        ).slice(0, 120),
+        startAt,
+        endAt,
+        timezone: String(
+          req.body.timezone || 'Asia/Kolkata'
+        ).slice(0, 100),
+        mode: ['online', 'onsite', 'phone'].includes(req.body.mode)
+          ? req.body.mode
+          : 'online',
+        meetingLink: String(req.body.meetingLink || '').slice(0, 1000),
+        location: String(req.body.location || '').slice(0, 500),
+        instructions: String(req.body.instructions || '').slice(0, 5000),
+        internalNotes: String(req.body.internalNotes || '').slice(0, 5000),
+        questions: snapshots,
+        createdBy: req.user._id
+      }], { session });
+
+      return { interview };
+    }
+  );
+
+  if (booking.conflict) {
+    return res.status(409).json({
+      message: booking.conflict
+    });
+  }
+
+  const interview = booking.interview;
+
   await Promise.allSettled([
     notify(candidate.user?._id, 'Interview scheduled', `Your interview is scheduled for ${startAt.toLocaleString('en-IN', { timeZone: interview.timezone })}.`, req.user._id),
     notify(interviewer._id, 'New interview assigned', `${candidate.fullName} is assigned to you for an interview.`, req.user._id),
@@ -231,6 +334,199 @@ router.post('/', allow('admin', 'supervisor'), async (req, res) => {
   await Promise.all([safeEmail(candidate.email, 'Your Saandrone interview has been scheduled', scheduleText), safeEmail(interviewer.email, 'New Saandrone interview assignment', scheduleText)]);
   res.status(201).json(redactInterviewForRole(await populateInterview(Interview.findById(interview._id)), req.user));
 });
+// Get interview availability
+
+router.get('/availability',
+  allow('intern', 'interviewer'),
+  async (req, res, next) => {
+    try {
+      const slots = await InterviewAvailability.find({
+        user: req.user._id,
+        start: { $gte: new Date() }
+      }).sort({ start: 1 }).lean();
+
+      res.json(slots);
+
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+// Submit availability and automatically schedule an interview
+
+router.post('/availability',
+  allow('intern', 'interviewer'),
+  async (req, res, next) => {
+    try {
+
+      // Validate the selected time slot
+      if (typeof req.body.startAt !== 'string') {
+        return res.status(400).json({
+          message: 'Please select a valid time slot.'
+        });
+      }
+
+      const start = new Date(req.body.startAt);
+
+      if (
+        !Number.isFinite(start.getTime()) ||
+        start <= new Date() ||
+        start.getTime() % SLOT_DURATION !== 0 ||
+        start.getTime() > Date.now() + 90 * DAY
+      ) {
+        return res.status(400).json({
+          message: 'Select a valid future 30-minute slot within 90 days.'
+        });
+      }
+
+      const end = new Date(
+        start.getTime() + SLOT_DURATION
+      );
+
+      // Identify whether the user is a student or HR
+      const kind = req.user.role === 'intern'
+        ? 'student'
+        : 'host';
+
+      if (
+        kind === 'student' &&
+        !await Intern.exists({ user: req.user._id })
+      ) {
+        return res.status(404).json({
+          message: 'Student profile not found.'
+        });
+      }
+
+      await InterviewAvailability.init();
+
+      const filter = {
+        user: req.user._id,
+        start
+      };
+
+      // Save the availability in MongoDB
+      try {
+        await InterviewAvailability.updateOne(
+          filter,
+          {
+            $setOnInsert: {
+              user: req.user._id,
+              kind,
+              start,
+              end,
+              status: 'open'
+            }
+          },
+          { upsert: true }
+        );
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+      }
+
+      // Trigger automatic scheduling
+      let matched;
+
+      try {
+        matched = await matchInterviewSlot(
+          start,
+          req.user._id
+        );
+      } catch (error) {
+        console.error('Automatic scheduling failed:', error);
+
+        return res.status(503).json({
+          message: 'Availability saved. Please retry matching.'
+        });
+      }
+
+      // Send confirmation notifications
+      if (matched) {
+
+        const {
+          interview,
+          candidate,
+          interviewer
+        } = matched;
+
+        const interviewTime =
+          interview.startAt.toLocaleString('en-IN', {
+            timeZone: 'Asia/Kolkata'
+          });
+
+        await Promise.allSettled([
+
+          notify(
+            candidate.user,
+            'Interview confirmed',
+            `Your interview with ${interviewer.name} is scheduled for ${interviewTime}.`,
+            req.user._id
+          ),
+
+          notify(
+            interviewer._id,
+            'Interview assigned',
+            `Your interview with ${candidate.fullName} is scheduled for ${interviewTime}.`,
+            req.user._id
+          ),
+
+          audit(
+            req.user._id,
+            'interview_auto_scheduled',
+            String(interview._id)
+          )
+
+        ]);
+      }
+
+      const slot = await InterviewAvailability
+        .findOne(filter)
+        .lean();
+
+      return res.status(200).json({
+        slot,
+        message: slot?.status === 'matched'
+          ? 'Interview automatically confirmed.'
+          : 'Availability saved. Waiting for a matching participant.'
+      });
+
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+// Withdraw an unmatched time slot
+
+router.delete('/availability/:id',
+  allow('intern', 'interviewer'),
+  async (req, res, next) => {
+    try {
+
+      if (!idOk(req.params.id)) {
+        return res.sendStatus(400);
+      }
+
+      const slot =
+        await InterviewAvailability.findOneAndDelete({
+          _id: req.params.id,
+          user: req.user._id,
+          status: 'open'
+        });
+
+      if (!slot) {
+        return res.status(409).json({
+          message: 'Only your own unmatched slots can be withdrawn.'
+        });
+      }
+
+      res.json({
+        message: 'Availability removed successfully.'
+      });
+
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 router.get('/:id', async (req, res) => {
   if (!idOk(req.params.id)) return res.sendStatus(404);
@@ -241,32 +537,171 @@ router.get('/:id', async (req, res) => {
   res.json(redactInterviewForRole(interview, req.user));
 });
 router.patch('/:id', allow('admin', 'supervisor'), async (req, res) => {
-  if (!idOk(req.params.id)) return res.sendStatus(404);
-  const interview = await Interview.findById(req.params.id).populate('candidate');
-  if (!interview) return res.sendStatus(404);
-  if (!await mentorCanManage(req.user, interview.candidate._id)) return res.sendStatus(403);
-  const nextStart = req.body.startAt !== undefined ? asDate(req.body.startAt) : interview.startAt;
-  const nextEnd = req.body.endAt !== undefined ? asDate(req.body.endAt) : interview.endAt;
-  if (!nextStart || !nextEnd || nextEnd <= nextStart || nextStart < new Date(Date.now() - 60 * 1000)) return res.status(400).json({ message: 'The interview date/time range is invalid or in the past.' });
-  const nextInterviewerId = req.body.interviewerId || interview.interviewer;
-  if (!idOk(nextInterviewerId)) return res.status(400).json({ message: 'Invalid interviewer.' });
-  const interviewer = await User.findOne({ _id: nextInterviewerId, role: 'interviewer', active: true });
-  if (!interviewer) return res.status(400).json({ message: 'Choose an active interviewer account.' });
-  const changedTime = nextStart.getTime() !== interview.startAt.getTime() || nextEnd.getTime() !== interview.endAt.getTime() || String(nextInterviewerId) !== String(interview.interviewer);
-  if (changedTime) {
-    const conflicts = await hasConflict({ interviewerId: nextInterviewerId, candidateId: interview.candidate._id, startAt: nextStart, endAt: nextEnd, excludeId: interview._id });
-    if (conflicts.interviewerConflict) return res.status(409).json({ message: 'The interviewer already has an interview during this time.' });
-    if (conflicts.candidateConflict) return res.status(409).json({ message: 'The candidate already has an interview during this time.' });
-    interview.rescheduleHistory.push({ startAt: interview.startAt, endAt: interview.endAt, changedBy: req.user._id, reason: String(req.body.reason || '').slice(0, 1000) });
-    interview.status = 'rescheduled';
+  if (!idOk(req.params.id)) {
+    return res.sendStatus(404);
   }
-  interview.startAt = nextStart; interview.endAt = nextEnd; interview.interviewer = nextInterviewerId; interview.updatedBy = req.user._id;
-  for (const key of ['timezone', 'mode', 'meetingLink', 'location', 'instructions', 'internalNotes', 'industry', 'degree', 'course']) {
-    if (req.body[key] !== undefined) interview[key] = String(req.body[key]).slice(0, key === 'instructions' || key === 'internalNotes' ? 5000 : 1000);
+
+  const updated = await withInterviewSchedulingLock(
+    async session => {
+
+      const interview = await Interview
+        .findById(req.params.id)
+        .populate('candidate')
+        .session(session);
+
+      if (!interview || !interview.candidate) {
+        return { error: 404 };
+      }
+
+      if (!await mentorCanManage(req.user, interview.candidate._id)) {
+        return { error: 403 };
+      }
+
+      const nextStart = req.body.startAt !== undefined
+        ? asDate(req.body.startAt)
+        : interview.startAt;
+
+      const nextEnd = req.body.endAt !== undefined
+        ? asDate(req.body.endAt)
+        : interview.endAt;
+
+      if (
+        !nextStart ||
+        !nextEnd ||
+        nextEnd <= nextStart ||
+        nextStart < new Date(Date.now() - 60000)
+      ) {
+        return {
+          error: 400,
+          message: 'The interview date/time range is invalid or in the past.'
+        };
+      }
+
+      const nextInterviewerId =
+        req.body.interviewerId || interview.interviewer;
+
+      if (!idOk(nextInterviewerId)) {
+        return {
+          error: 400,
+          message: 'Invalid interviewer.'
+        };
+      }
+
+      const interviewer = await User.findOne({
+        _id: nextInterviewerId,
+        role: 'interviewer',
+        active: true
+      }).session(session);
+
+      if (!interviewer) {
+        return {
+          error: 400,
+          message: 'Choose an active interviewer account.'
+        };
+      }
+
+      const changedTime =
+        nextStart.getTime() !== interview.startAt.getTime() ||
+        nextEnd.getTime() !== interview.endAt.getTime() ||
+        String(nextInterviewerId) !== String(interview.interviewer);
+
+      if (changedTime) {
+
+        const conflicts = await hasConflict({
+          interviewerId: nextInterviewerId,
+          candidateId: interview.candidate._id,
+          startAt: nextStart,
+          endAt: nextEnd,
+          excludeId: interview._id,
+          session
+        });
+
+        if (conflicts.interviewerConflict) {
+          return {
+            error: 409,
+            message: 'The interviewer already has an interview during this time.'
+          };
+        }
+
+        if (conflicts.candidateConflict) {
+          return {
+            error: 409,
+            message: 'The candidate already has an interview during this time.'
+          };
+        }
+
+        interview.rescheduleHistory.push({
+          startAt: interview.startAt,
+          endAt: interview.endAt,
+          changedBy: req.user._id,
+          reason: String(req.body.reason || '').slice(0, 1000)
+        });
+
+        interview.status = 'rescheduled';
+      }
+
+      interview.startAt = nextStart;
+      interview.endAt = nextEnd;
+      interview.interviewer = nextInterviewerId;
+      interview.updatedBy = req.user._id;
+
+      for (const key of [
+        'timezone',
+        'mode',
+        'meetingLink',
+        'location',
+        'instructions',
+        'internalNotes',
+        'industry',
+        'degree',
+        'course'
+      ]) {
+        if (req.body[key] !== undefined) {
+          interview[key] = String(req.body[key]).slice(
+            0,
+            key === 'instructions' || key === 'internalNotes'
+              ? 5000
+              : 1000
+          );
+        }
+      }
+
+      if (!validateUrl(interview.meetingLink)) {
+        return {
+          error: 400,
+          message: 'Meeting link must be a valid HTTP or HTTPS URL.'
+        };
+      }
+
+      if (!validTimezone(interview.timezone)) {
+        return {
+          error: 400,
+          message: 'Choose a valid IANA timezone.'
+        };
+      }
+
+      await interview.save({ session });
+
+      return {
+        interview,
+        interviewer,
+        nextStart
+      };
+    }
+  );
+
+  if (updated.error) {
+    if (!updated.message) {
+      return res.sendStatus(updated.error);
+    }
+
+    return res.status(updated.error).json({
+      message: updated.message
+    });
   }
-  if (!validateUrl(interview.meetingLink)) return res.status(400).json({ message: 'Meeting link must be a valid HTTP or HTTPS URL.' });
-  if (!validTimezone(interview.timezone)) return res.status(400).json({ message: 'Choose a valid IANA timezone.' });
-  await interview.save();
+
+  const { interview, interviewer, nextStart } = updated;
+
   const candidateUser = await User.findById(interview.candidate.user);
   await Promise.allSettled([
     notify(candidateUser?._id, 'Interview updated', `Your interview details have changed. New time: ${nextStart.toLocaleString('en-IN', { timeZone: interview.timezone })}.`, req.user._id),
@@ -279,14 +714,73 @@ router.patch('/:id', allow('admin', 'supervisor'), async (req, res) => {
 });
 router.patch('/:id/status', async (req, res) => {
   if (!idOk(req.params.id)) return res.sendStatus(404);
+
   const allowedStatuses = req.user.role === 'interviewer' ? ['confirmed', 'in_progress', 'absent'] : ['scheduled', 'confirmed', 'in_progress', 'completed', 'cancelled', 'absent'];
   if (!allowedStatuses.includes(req.body.status)) return res.status(400).json({ message: 'This role cannot set the requested interview status.' });
-  const interview = await Interview.findById(req.params.id).populate('candidate');
-  if (!interview) return res.sendStatus(404);
-  const mayUpdate = req.user.role === 'admin' || (req.user.role === 'interviewer' && String(interview.interviewer) === String(req.user._id));
-  if (!mayUpdate) return res.sendStatus(403);
-  interview.status = req.body.status; interview.updatedBy = req.user._id;
-  await interview.save();
+  const updated = await withInterviewSchedulingLock(
+    async session => {
+
+      const interview = await Interview
+        .findById(req.params.id)
+        .populate('candidate')
+        .session(session);
+
+      if (!interview || !interview.candidate) {
+        return { error: 404 };
+      }
+
+      const mayUpdate =
+        req.user.role === 'admin' ||
+        (
+          req.user.role === 'interviewer' &&
+          String(interview.interviewer) === String(req.user._id)
+        );
+
+      if (!mayUpdate) {
+        return { error: 403 };
+      }
+
+      if (
+        interview.status === 'cancelled' &&
+        req.body.status !== 'cancelled'
+      ) {
+        const conflicts = await hasConflict({
+          interviewerId: interview.interviewer,
+          candidateId: interview.candidate._id,
+          startAt: interview.startAt,
+          endAt: interview.endAt,
+          excludeId: interview._id,
+          session
+        });
+
+        if (
+          conflicts.interviewerConflict ||
+          conflicts.candidateConflict
+        ) {
+          return { error: 409 };
+        }
+      }
+
+      interview.status = req.body.status;
+      interview.updatedBy = req.user._id;
+
+      await interview.save({ session });
+
+      return { interview };
+    }
+  );
+
+  if (updated.error === 409) {
+    return res.status(409).json({
+      message: 'The interview time slot is already booked.'
+    });
+  }
+
+  if (updated.error) {
+    return res.sendStatus(updated.error);
+  }
+
+  const interview = updated.interview;
   const [candidateUser, interviewer] = await Promise.all([
     User.findById(interview.candidate.user),
     User.findById(interview.interviewer)
